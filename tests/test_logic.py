@@ -1,0 +1,117 @@
+from datetime import datetime, timedelta, timezone
+
+import mongomock
+import pytest
+
+import logic
+
+NOW = datetime(2026, 12, 20, 10, 0, 0, tzinfo=timezone.utc)
+TS = int(NOW.timestamp()) - 5
+
+
+def good(**kw):
+    d = {"dev": "dw-sim-01", "site": "drain-a", "boot": 7, "seq": 1, "ts": TS, "lvl_cm": 54.2, "lvl_pct": 45.2,
+         "rise": 1.3, "rain": 1, "rain_raw": 1830, "soil": 82, "temp": 28.6, "rh": 91, "state": "WATCH",
+         "rssi": -61, "buf": 0}
+    d.update(kw)
+    return d
+
+
+@pytest.fixture
+def db():
+    c = mongomock.MongoClient(tz_aware=True)
+    d = c["drainwatch"]
+    d.readings.create_index([("dev", 1), ("boot", 1), ("seq", 1)], unique=True)
+    return d
+
+
+def test_valid_reading_is_cleaned():
+    doc = logic.clean_reading("dw-sim-01", good(), NOW)
+    assert doc["ts"] == datetime.fromtimestamp(TS, timezone.utc) and doc["rx"] == NOW and doc["state"] == "WATCH"
+
+
+@pytest.mark.parametrize("bad", [
+    good(state="FLOOD"), good(rain=3), good(boot="x"), good(seq=True), good(lvl_pct="45"), good(lvl_pct=None),
+    good(lvl_cm=9999), good(rh=140), good(soil="wet"), "not a dict", [1, 2]])
+def test_bad_readings_are_rejected(bad):
+    assert logic.clean_reading("dw-sim-01", bad, NOW) is None
+
+
+def test_null_optional_fields_are_kept_as_none():
+    doc = logic.clean_reading("dw-sim-01", good(temp=None, rh=None, soil=None), NOW)
+    assert doc["temp"] is None and doc["rh"] is None and doc["soil"] is None
+
+
+@pytest.mark.parametrize("ts", [0, None, "123", 1_000, TS + 3600 * 24, True])
+def test_unsynced_or_silly_ts_becomes_server_time(ts):
+    assert logic.clean_reading("dw-sim-01", good(ts=ts), NOW)["ts"] == NOW
+
+
+def test_topic_dev_wins_over_payload_dev():
+    assert logic.clean_reading("dw-node-09", good(), NOW)["dev"] == "dw-node-09"
+
+
+def test_duplicate_reading_is_dropped(db):
+    doc = logic.clean_reading("dw-sim-01", good(), NOW)
+    assert logic.record_reading(db, doc) is True
+    assert logic.record_reading(db, logic.clean_reading("dw-sim-01", good(), NOW)) is False
+    assert db.readings.count_documents({}) == 1
+
+
+def test_same_seq_after_reboot_is_not_a_duplicate(db):
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(boot=1, seq=1), NOW))
+    assert logic.record_reading(db, logic.clean_reading("dw-sim-01", good(boot=2, seq=1), NOW)) is True
+
+
+def test_replayed_old_reading_does_not_overwrite_latest(db):
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=10, ts=TS, state="DANGER"), NOW))
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=3, ts=TS - 600, state="NORMAL", buf=1), NOW))
+    d = db.devices.find_one({"_id": "dw-sim-01"})
+    assert d["state"] == "DANGER" and d["latest"]["seq"] == 10
+    assert db.readings.count_documents({}) == 2
+
+
+def test_newer_reading_replaces_latest(db):
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=1, ts=TS - 10, state="NORMAL"), NOW))
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=2, ts=TS, state="WATCH"), NOW))
+    assert db.devices.find_one({"_id": "dw-sim-01"})["state"] == "WATCH"
+
+
+def test_first_reading_creates_device_online(db):
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(), NOW))
+    d = db.devices.find_one({"_id": "dw-sim-01"})
+    assert d["online"] is True and d["last_seen"] == NOW and d["site"] == "drain-a"
+
+
+def test_status_writes_an_event_only_on_change(db):
+    logic.handle_status(db, "dw-sim-01", {"online": True}, NOW)
+    logic.handle_status(db, "dw-sim-01", {"online": True}, NOW + timedelta(seconds=1))   # retained re-delivery
+    logic.handle_status(db, "dw-sim-01", {"online": False}, NOW + timedelta(seconds=2))
+    logic.handle_status(db, "dw-sim-01", {"online": False}, NOW + timedelta(seconds=3))
+    kinds = [e["type"] for e in db.events.find({}).sort("ts", 1)]
+    assert kinds == ["online", "offline"]
+    assert db.devices.find_one({"_id": "dw-sim-01"})["online"] is False
+
+
+def test_status_thresholds_are_stored_when_valid(db):
+    thr = {"watch_pct": 40, "danger_pct": 70, "watch_rise": 0.8, "danger_rise": 2.5}
+    logic.handle_status(db, "dw-sim-01", {"online": True, "thr": thr}, NOW)
+    assert db.devices.find_one({"_id": "dw-sim-01"})["thresholds"] == thr
+    logic.handle_status(db, "dw-sim-01", {"online": True, "thr": {"watch_pct": "x"}}, NOW)
+    assert db.devices.find_one({"_id": "dw-sim-01"})["thresholds"] == thr          # junk ignored, old kept
+
+
+def test_events_are_whitelisted(db):
+    logic.handle_event(db, "dw-sim-01", {"type": "state", "from": "NORMAL", "to": "WATCH", "lvl_pct": 51,
+                                         "rise": 1.2, "ts": TS, "evil": "x"}, NOW)
+    logic.handle_event(db, "dw-sim-01", {"type": "cmd_ack", "cmd": "silence", "ok": True}, NOW)
+    logic.handle_event(db, "dw-sim-01", {"type": "something_else"}, NOW)
+    logic.handle_event(db, "dw-sim-01", "junk", NOW)
+    evs = list(db.events.find({}))
+    assert len(evs) == 2 and all("evil" not in e for e in evs)
+
+
+def test_same_second_reading_replaces_latest(db):
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=1, ts=TS, state="NORMAL"), NOW))
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=2, ts=TS, state="WATCH"), NOW))
+    assert db.devices.find_one({"_id": "dw-sim-01"})["latest"]["seq"] == 2
