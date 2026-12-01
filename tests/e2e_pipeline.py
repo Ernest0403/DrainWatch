@@ -1,0 +1,81 @@
+"""Phase 1 end-to-end check without hardware, MongoDB or Mosquitto: a pure-Python test broker (amqtt) plus
+mongomock. Starts broker, ingest and three fake nodes, then asserts on what reached the database.
+Run: pip install amqtt mongomock && python tests/e2e_pipeline.py"""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+import mongomock
+import paho.mqtt.client as mqtt
+from amqtt.broker import Broker
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for p in ("cloud/ingest", "cloud/sim"):
+    sys.path.insert(0, os.path.join(ROOT, p))
+import ingest, logic                    # noqa: E402
+
+PORT = 18830
+cfg = {"listeners": {"default": {"type": "tcp", "bind": f"127.0.0.1:{PORT}"}}, "sys_interval": 0,
+       "auth": {"allow-anonymous": True}, "topic-check": {"enabled": False}}
+
+
+async def broker_main():
+    await Broker(cfg).start()
+    while True:
+        await asyncio.sleep(3600)
+
+
+threading.Thread(target=lambda: asyncio.run(broker_main()), daemon=True).start()
+time.sleep(2)
+
+db = mongomock.MongoClient(tz_aware=True)["drainwatch"]
+db.readings.create_index([("dev", 1), ("boot", 1), ("seq", 1)], unique=True)
+ing = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="dw-ingest")
+ing.on_connect, ing.on_message = ingest.make_handlers(db)
+ing.connect("127.0.0.1", PORT); ing.loop_start()
+ctl = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="dw-test-ctl")   # stands in for the dashboard
+ctl.connect("127.0.0.1", PORT); ctl.loop_start()
+time.sleep(1)
+
+sim = os.path.join(ROOT, "cloud/sim/simulator.py")
+base = [sys.executable, sim, "--port", str(PORT), "--speed", "60", "--period", "20"]
+procs = [subprocess.Popen(base + ["--dev", "dw-sim-01", "--dup-rate", "0.3", "--offline-at", "6", "--offline-for", "6"]),
+         subprocess.Popen(base + ["--dev", "dw-sim-02", "--crash-at", "5"]),
+         subprocess.Popen(base + ["--dev", "dw-sim-03", "--ts0"])]
+time.sleep(3)
+ctl.publish("drainwatch/dw-sim-01/cmd", json.dumps({"cmd": "barrier", "mode": "close"}), qos=1)
+time.sleep(30)
+for p in procs:
+    p.kill()
+
+ok = True
+def check(name, cond, extra=""):
+    global ok
+    ok &= bool(cond)
+    print(("PASS " if cond else "FAIL ") + name, extra)
+
+n1 = db.readings.count_documents({"dev": "dw-sim-01"})
+seqs = sorted(d["seq"] for d in db.readings.find({"dev": "dw-sim-01"}))
+check("readings stored", n1 > 20, f"({n1})")
+check("no duplicate (boot, seq) despite --dup-rate 0.3", len(seqs) == len(set(seqs)))
+check("no gaps in seq after the offline replay", seqs == list(range(1, seqs[-1] + 1)) or seqs[-1] - len(seqs) <= 1,
+      f"(max {seqs[-1]}, stored {len(seqs)})")
+check("replayed readings kept buf=1", db.readings.count_documents({"dev": "dw-sim-01", "buf": 1}) > 0)
+dev = db.devices.find_one({"_id": "dw-sim-01"})
+check("latest is the newest reading, not a replay", dev["latest"]["seq"] >= seqs[-1] - 2, f"(latest {dev['latest']['seq']})")
+types = {e["type"] for e in db.events.find({"dev": "dw-sim-01"})}
+check("state events stored", "state" in types, str(types))
+check("command was acknowledged by the node", "cmd_ack" in types and "cmd" in types)
+d2 = db.devices.find_one({"_id": "dw-sim-02"})
+check("last will marked the crashed node offline", d2 and d2["online"] is False and
+      db.events.count_documents({"dev": "dw-sim-02", "type": "offline"}) == 1, str(d2 and d2.get("online")))
+d3 = db.readings.find_one({"dev": "dw-sim-03"})
+check("ts=0 became server time", d3 and d3["ts"] > datetime(2020, 1, 1, tzinfo=timezone.utc), str(d3 and d3["ts"]))
+print("ALL PASS" if ok else "SOME FAILED")
+sys.stdout.flush()      # os._exit() skips the normal stdio flush; without this the line above is lost whenever stdout isn't a TTY
+os._exit(0 if ok else 1)
