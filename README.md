@@ -15,7 +15,7 @@ Mosquitto ──> ingest.py ──> MongoDB ──> Flask API (history, events, 
 
 | Phase | What | State |
 | --- | --- | --- |
-| Frontend | Dashboard page (HTML, CSS, JS, Chart.js), demo mode and live mode | Done |
+| Frontend | Dashboard page (HTML, CSS, JS, Chart.js) | Done |
 | 1. Data pipeline | Fake node, MQTT, ingest, MongoDB (replays, duplicates, unsynced clock, crashed node) | Done |
 | 2. Dashboard API | Flask routes, MQTT bus, history buckets, commands | Done |
 | 3. Frontend on live data | Page runs against the simulator | Done |
@@ -36,8 +36,6 @@ cloud/
 dashboard/
   app.py  bus.py  history.py  wsgi.py    Flask API, MQTT bus, history queries, entry point
   templates/index.html  static/          the page (app.js, style.css, vendor/chart.umd.js)
-  mock_api.py            fake API the page was built against (development only)
-  reference/sample.html  the original single-file demo page
 tests/                   pytest suite and two end-to-end scripts
 extract_appendix.py      helper that wrote the phase code from the briefs
 ```
@@ -65,33 +63,9 @@ docker run -d --name dw-mosquitto -p 127.0.0.1:1883:1883 \
 
 Later: `docker start dw-mongo dw-mosquitto`, `docker stop ...`, `docker logs dw-mosquitto`.
 
-## Running the dashboard
+## Running the dashboard (full local stack)
 
-### 1. Demo mode (no backend)
-
-Serves the page statically and plays a simulated storm entirely in the browser.
-
-```
-cd dashboard
-python -m http.server 8000 --bind 127.0.0.1
-```
-
-Open `http://localhost:8000/templates/index.html`. The console shows one expected `SyntaxError` on the `{{ cfg|tojson }}` line because the template is not rendered; the page then uses its demo defaults.
-
-### 2. Mock backend
-
-Runs the page against `mock_api.py`, a fake Flask backend with the same API. Needs only Flask.
-
-```
-cd dashboard
-python mock_api.py
-```
-
-Open `http://localhost:5001`. A storm peaks every 20 minutes. `/mock/offline` takes the node offline and `/mock/online` brings it back and replays the gap. Development only, never deployed.
-
-### 3. Full local stack (Mosquitto, MongoDB, ingest, simulator, Flask)
-
-With the containers running, use three terminals from the repo root (venv active):
+Mosquitto, MongoDB, ingest, a simulated node and the Flask app, all on your machine. With the containers running, use three terminals from the repo root (venv active):
 
 ```
 python cloud/ingest/ingest.py

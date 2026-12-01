@@ -57,7 +57,6 @@
 
   <section class="card">
     <div class="head"><h2>Controls</h2>
-      <label class="speed demo-only">Demo speed <select id="speed"><option value="1">1&times; (real time)</option><option value="10">10&times;</option><option value="30" selected>30&times;</option></select></label>
     </div>
     <div class="ctl">
       <div><h3>Alarm</h3><div class="row"><button id="silence">Silence buzzer</button><button id="test">Test alarm (5 s)</button></div></div>
@@ -76,14 +75,6 @@
     <p class="fine">These controls call <code>POST /api/cmd</code>, which publishes to <code>drainwatch/<span id="devTxt">dw-node-01</span>/cmd</code>.</p>
   </section>
 
-  <details class="demo-only">
-    <summary>Load your own readings</summary>
-    <p class="fine">Paste the JSON array returned by <code>/api/history</code>: objects with <code>ts</code> (ISO time or epoch seconds), <code>lvl_pct</code>, and optionally <code>rise</code>, <code>rain</code>, <code>soil</code>, <code>temp</code>, <code>rh</code>. The demo stops and the charts show your data.</p>
-    <textarea id="paste" spellcheck="false" placeholder='[{"ts":"2026-12-10T14:30:00Z","lvl_pct":46.2,"rise":1.1,"rain":1}]'></textarea>
-    <div class="row"><button id="loadBtn">Load readings</button></div>
-    <div class="status" id="pasteStatus" role="status"></div>
-  </details>
-  <p class="fine demo-only">Sample data: a simulated storm on a 120 cm drain, run through the same Watch/Danger rules as the firmware. Not real measurements.</p>
 </div></main>
 <span id="probe"></span>
 
