@@ -2,24 +2,24 @@
 /* ========================================================================
    1. Config and shared state
    ======================================================================== */
-const CONFIG = Object.assign({ live: false, dev: 'dw-node-01', site: 'Drain A, USM Penang', depthCm: 120 }, window.DW_CONFIG || {});
+const CONFIG = Object.assign({ dev: 'dw-node-01', site: 'DrainWatch', depthCm: 120 }, window.DW_CONFIG || {});
 const NAMES = ['Normal', 'Watch', 'Danger'];
 const STATE_IDX = { NORMAL: 0, WATCH: 1, DANGER: 2 };
-const cfg = { watchPct: 50, dangerPct: 80, watchRise: 1.0, watchRiseWet: 0.5, dangerRise: 3.0, soilSat: 80 };
+const cfg = { watchPct: 50, dangerPct: 80, watchRise: 1.0, dangerRise: 3.0, soilSat: 80 };
 const $ = id => document.getElementById(id);
 const fmtT = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-digit', hour12: false });
 const fmtTs = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const fmtD = new Intl.DateTimeFormat('en-MY', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 const RANGE_MS = { '1h': 3600e3, '6h': 21600e3, '24h': 86400e3, '7d': 604800e3 };
 
-const S = [];                 // full-resolution reading buffer: state evaluation, banner, KPIs
+const S = [];                 // readings received so far: the latest one drives the banner and KPIs
 let hist = [];                 // chart data for the currently selected range
 const E = [];                  // event log, newest first
 let range = '1h';
-let curState = 0, stateSince = 0, clearSince = 0;
+let curState = 0, stateSince = 0;
 let silenced = false, barrierMode = 'auto';
 let online = true;
-let pending = null;             // { cmd, label, els, mode, timer } for the control awaiting a cmd_ack
+let pending = null;             // { cmd, label, els, extra, timer } for the control awaiting a cmd_ack
 let bufTimer = null;            // debounce for replayed (buf) readings
 let rangeTimer = null;          // periodic reload for ranges longer than 1 h
 let everConnected = false;      // so the first stream open doesn't trigger a reload
@@ -42,115 +42,7 @@ const readColours = () => { C = { water: css('--water'), ok: css('--ok'), watch:
 readColours();
 
 /* ========================================================================
-   2. State rules: riseAt() and evaluate(), unchanged. Demo uses them;
-      live takes state from the node.
-   ======================================================================== */
-function riseAt(ts) {
-  const w = []; for (let i = S.length - 1; i >= 0 && ts - S[i].ts <= 60000; i--) w.push(S[i]);
-  if (w.length < 3) return 0;
-  const tm = w.reduce((a, r) => a + r.ts / 60000, 0) / w.length, hm = w.reduce((a, r) => a + r.lvl_cm, 0) / w.length;
-  let num = 0, den = 0; for (const r of w) { const dt = r.ts / 60000 - tm; num += dt * (r.lvl_cm - hm); den += dt * dt; }
-  return den > 0 ? num / den : 0;
-}
-function nextState(prevState, prevClearSince, r, ts) {       // pure rule, shared by evaluate() and the demo's historical backfill
-  const wr = r.soil >= cfg.soilSat ? cfg.watchRiseWet : cfg.watchRise;
-  const danger = r.lvl_pct >= cfg.dangerPct || r.rise >= cfg.dangerRise;
-  const watch = r.lvl_pct >= cfg.watchPct || (r.rain > 0 && r.rise >= wr);
-  const tgt = danger ? 2 : watch ? 1 : 0;
-  if (tgt > prevState) return { state: tgt, clearSince: 0 };
-  if (tgt < prevState) {
-    const since = prevClearSince || ts;
-    return ts - since >= 60000 ? { state: tgt, clearSince: 0 } : { state: prevState, clearSince: since };
-  }
-  return { state: prevState, clearSince: 0 };
-}
-function evaluate(r, ts) {      // same rules and 60 s hold as the firmware
-  const { state, clearSince: cs } = nextState(curState, clearSince, r, ts);
-  clearSince = cs;
-  return state;
-}
-
-/* ========================================================================
-   3. Demo source
-   ======================================================================== */
-function demoSource(devCfg) {
-  let on, timer = null, seed = 7, simM = -360;
-  const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-  const T0 = Date.now();
-  const levelAt = m => m < -40 ? 26 : m <= 0 ? 26 + 72 * ((m + 40) / 40) ** 2 : m <= 6 ? 98 + 3.6 * m - 0.3 * m * m : Math.max(30, 108.8 - 1.2 * (m - 6));
-  const rainAt = m => m >= -55 && m <= 10 ? (m > -30 && m < 5 ? 2 : 1) : 0;
-  const soilAt = m => m < -55 ? 55 : m <= 30 ? Math.min(88, 55 + (m + 55) * 0.6) : Math.max(60, 88 - (m - 30) * 0.2);
-  const tempAt = m => m < -55 ? 29.4 : Math.max(26.2, 29.4 - (m + 55) * 0.08);
-  const rhAt = m => m < -55 ? 78 : Math.min(96, 78 + (m + 55) * 0.4);
-
-  function sample(m, buf) {          // one jittered reading at storm-minute m, state via the shared rule
-    const ts = T0 + m * 60000, lvl = Math.max(0, levelAt(m) + (rnd() - 0.5) * 0.15);
-    const r = { ts, lvl_cm: lvl, lvl_pct: lvl / devCfg.depthCm * 100, rain: rainAt(m), soil: soilAt(m), temp: tempAt(m), rh: rhAt(m), rssi: -58 - Math.round(rnd() * 8), buf: !!buf };
-    r.rise = 0; S.push(r); r.rise = riseAt(ts); S.pop();     // slope includes this reading, without double-storing it
-    r.state = evaluate(r, ts);
-    return r;
-  }
-  function seedPast() {              // the last 6 h, offline gap included, ending with curState set
-    let prev = 0;
-    for (; simM <= 0; simM += 1 / 6) {
-      const off = simM > -140 && simM < -126;
-      if (Math.abs(simM + 140) < 0.09) on.event({ ts: T0 + simM * 60000, type: 'offline' });
-      const r = sample(simM, off);
-      S.push(r);
-      if (r.state !== prev) { on.event({ ts: r.ts, type: 'state', from: NAMES[prev], to: NAMES[r.state], lvl_pct: r.lvl_pct, rise: r.rise }); prev = r.state; }
-    }
-    curState = prev;
-  }
-  function tick() {
-    const speed = +($('speed').value) || 1;
-    for (let i = 0; i < speed; i++) {
-      simM += 2 / 60;
-      const prev = curState, r = sample(simM, false);
-      curState = r.state;
-      if (r.state !== prev) on.event({ ts: r.ts, type: 'state', from: NAMES[prev], to: NAMES[r.state], lvl_pct: r.lvl_pct, rise: r.rise });
-      on.reading(r);
-    }
-  }
-  function calmBefore(fromM, toM, step) {     // deterministic, no jitter: covers 24 h / 7 d ranges the dense buffer hasn't reached
-    const rows = []; let st = 0, since = 0;
-    for (let m = fromM; m < toM; m += step) {
-      const ts = T0 + m * 60000, lvl = levelAt(m);
-      const r = { ts, lvl_cm: lvl, lvl_pct: lvl / devCfg.depthCm * 100, rain: rainAt(m), soil: soilAt(m), temp: tempAt(m), rh: rhAt(m), rssi: null, buf: false };
-      r.rise = (levelAt(m) - levelAt(m - step)) / 100 * devCfg.depthCm / step;
-      const n = nextState(st, since, r, ts); st = n.state; since = n.clearSince;
-      r.state = st;
-      rows.push(r);
-    }
-    return rows;
-  }
-  function thin(rows, step) {        // keep about one point every `step` minutes
-    if (rows.length < 3) return rows.slice();
-    const out = [rows[0]]; let last = rows[0].ts;
-    for (let i = 1; i < rows.length - 1; i++) if (rows[i].ts - last >= step * 60000) { out.push(rows[i]); last = rows[i].ts; }
-    out.push(rows[rows.length - 1]);
-    return out;
-  }
-  return {
-    start(h) { on = h; seedPast(); on.status(true); timer = setInterval(tick, 2000); },
-    stop() { clearInterval(timer); timer = null; },             // demo-only: used by the "load your own readings" box
-    async history(r) {
-      const lookback = { '1h': 60, '6h': 360, '24h': 1440, '7d': 10080 }[r];
-      const step = { '1h': 1 / 6, '6h': 1, '24h': 5, '7d': 30 }[r];
-      const from = simM - lookback;
-      const recent = thin(S.filter(p => p.ts >= T0 + Math.max(from, -360) * 60000), step);
-      return from >= -360 ? recent : calmBefore(from, -360, step).concat(recent);
-    },
-    events: async () => [],
-    device: async () => null,
-    async command(cmd) {                                        // pretend to be the node, so the ack path runs in demo
-      setTimeout(() => on.event({ type: 'cmd_ack', cmd: cmd.cmd, mode: cmd.mode, ok: true, ts: Date.now() }), 600);
-      return { ok: true };
-    },
-  };
-}
-
-/* ========================================================================
-   4. Live source
+   2. Live source
    ======================================================================== */
 function liveSource(devCfg) {
   const q = `dev=${encodeURIComponent(devCfg.dev)}`;
@@ -183,7 +75,7 @@ function liveSource(devCfg) {
   };
 }
 
-const source = CONFIG.live ? liveSource(CONFIG) : demoSource(CONFIG);
+const source = liveSource(CONFIG);
 async function loadHistory(r) {          // normalise state/state_i to a numeric state on every row
   const rows = await source.history(r);
   for (const row of rows) row.state = toStateIndex(row);
@@ -191,7 +83,7 @@ async function loadHistory(r) {          // normalise state/state_i to a numeric
 }
 
 /* ========================================================================
-   5. Charts: shading plugin, both charts, recolour() for dark mode
+   3. Charts: shading plugin, both charts, recolour() for dark mode
    ======================================================================== */
 const bands = {
   id: 'bands',
@@ -246,7 +138,7 @@ new MutationObserver(recolour).observe(document.documentElement, { attributes: t
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolour);
 
 /* ========================================================================
-   6. Render: render() and the event log
+   4. Render: render() and the event log
    ======================================================================== */
 function renderBanner(r) {
   document.body.dataset.state = r.state;
@@ -324,7 +216,7 @@ function render() {
 }
 
 /* ========================================================================
-   7. Controls
+   5. Controls
    ======================================================================== */
 function setControlsEnabled(enabled) {
   for (const el of document.querySelectorAll('#silence,#test,[data-b],#thForm button[type=submit]'))
@@ -377,7 +269,6 @@ for (const b of document.querySelectorAll('[data-r]')) b.addEventListener('click
 const fillTh = () => { $('tWp').value = cfg.watchPct; $('tDp').value = cfg.dangerPct; $('tWr').value = cfg.watchRise; $('tDr').value = cfg.dangerRise; };
 function applyThr(t) {            // t uses the API's keys: watch_pct, danger_pct, watch_rise, danger_rise
   cfg.watchPct = t.watch_pct; cfg.dangerPct = t.danger_pct; cfg.watchRise = t.watch_rise; cfg.dangerRise = t.danger_rise;
-  cfg.watchRiseWet = +(t.watch_rise / 2).toFixed(2);
   fillTh(); render();
 }
 $('thForm').addEventListener('submit', e => {
@@ -388,33 +279,9 @@ $('thForm').addEventListener('submit', e => {
   if (n.watch_rise >= n.danger_rise) { say('ctlStatus', 'Watch rise must be below Danger rise.'); return; }
   runCommand({ cmd: 'set_thresholds', ...n }, 'Thresholds saved', [$('thForm').querySelector('button[type=submit]')], n);
 });
-$('speed').addEventListener('change', () => say('ctlStatus', `Demo speed ${$('speed').value}×: each 2 s shows ${2 * $('speed').value} s of the storm.`));
-$('loadBtn').addEventListener('click', () => {
-  let arr;
-  try { arr = JSON.parse($('paste').value); } catch { say('pasteStatus', 'That is not valid JSON.'); return; }
-  if (!Array.isArray(arr) || !arr.length) { say('pasteStatus', 'Expected a non-empty JSON array.'); return; }
-  const rows = [];
-  for (const o of arr) {
-    const ts = typeof o.ts === 'number' ? (o.ts < 1e12 ? o.ts * 1000 : o.ts) : Date.parse(o.ts);
-    const lp = Number(o.lvl_pct);
-    if (!isFinite(ts) || !isFinite(lp)) continue;
-    rows.push({ ts, lvl_pct: lp, lvl_cm: isFinite(+o.lvl_cm) ? +o.lvl_cm : lp / 100 * CONFIG.depthCm, rise: isFinite(+o.rise) ? +o.rise : 0, rain: +o.rain || 0,
-      soil: isFinite(+o.soil) ? +o.soil : null, temp: isFinite(+o.temp) ? +o.temp : null, rh: isFinite(+o.rh) ? +o.rh : null, rssi: null, buf: !!o.buf });
-  }
-  if (!rows.length) { say('pasteStatus', 'No rows had a valid ts and lvl_pct.'); return; }
-  source.stop?.();
-  rows.sort((a, b) => a.ts - b.ts);
-  S.length = 0; E.length = 0; curState = 0; clearSince = 0; stateSince = 0;
-  for (const r of rows) { r.state = evaluate(r, r.ts); curState = r.state; S.push(r); }
-  hist = S.slice();
-  range = (rows[rows.length - 1].ts - rows[0].ts) > RANGE_MS['6h'] ? '24h' : '6h';
-  for (const o of document.querySelectorAll('[data-r]')) o.setAttribute('aria-pressed', o.dataset.r === range ? 'true' : 'false');
-  say('pasteStatus', `Loaded ${rows.length} readings. The demo has stopped.`);
-  render();
-});
 
 /* ========================================================================
-   8. Start-up
+   6. Start-up
    ======================================================================== */
 const handlers = {
   reading(r) {
@@ -439,7 +306,7 @@ const handlers = {
   reconnected() { if (everConnected) reloadAll(); everConnected = true; },
 };
 function scheduleReload() { clearTimeout(bufTimer); bufTimer = setTimeout(() => { bufTimer = null; reloadAll(); }, 3000); }
-async function loadDevice() {        // live only: the node's row from /api/devices (demo has none)
+async function loadDevice() {        // the node's row from /api/devices; false if the node is unknown
   const d = await source.device();
   if (!d) return false;
   setOnline(d.online);
@@ -467,15 +334,9 @@ function setRange(r) {
 }
 
 function applyConfig() {
-  document.body.dataset.mode = CONFIG.live ? 'live' : 'demo';
   $('siteTxt').textContent = CONFIG.site + ' · depth ' + CONFIG.depthCm + ' cm';
   $('devTxt').textContent = CONFIG.dev;
   fillTh();
-}
-async function demoStartup() {
-  source.start(handlers);           // seeds S/E for the last 6 h, then starts ticking
-  hist = await loadHistory(range);
-  render();
 }
 async function liveStartup() {
   try {
@@ -488,5 +349,5 @@ async function liveStartup() {
 }
 
 applyConfig();
-if (CONFIG.live) liveStartup(); else demoStartup();
+liveStartup();
 }
