@@ -141,6 +141,7 @@ function demoSource(devCfg) {
       return from >= -360 ? recent : calmBefore(from, -360, step).concat(recent);
     },
     events: async () => [],
+    device: async () => null,
     async command(cmd) {                                        // pretend to be the node, so the ack path runs in demo
       setTimeout(() => on.event({ type: 'cmd_ack', cmd: cmd.cmd, mode: cmd.mode, ok: true, ts: Date.now() }), 600);
       return { ok: true };
@@ -166,10 +167,16 @@ function liveSource(devCfg) {
     },
     history: r => fetch(`/api/history?${q}&range=${r}`).then(r2 => r2.json()).then(a => a.map(ms)),
     events: n => fetch(`/api/events?${q}&limit=${n}`).then(r => r.json()).then(a => a.map(ms)),
+    async device() {                                              // this node's row from /api/devices, or null
+      const d = (await fetch('/api/devices').then(r => r.json())).find(x => x.dev === devCfg.dev);
+      if (!d) return null;
+      return { ...d, last_seen: d.last_seen && d.last_seen * 1000, latest: d.latest && ms(d.latest) };
+    },
     async command(cmd) {
       try {
         const r = await fetch('/api/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                             body: JSON.stringify({ dev: devCfg.dev, ...cmd }) });
+        if (r.status === 503) return { ok: false, error: "Dashboard can't reach the broker" };
         return r.ok ? { ok: true } : { ok: false, error: (await r.json()).error || `HTTP ${r.status}` };
       } catch { return { ok: false, error: "Can't reach the server" }; }
     },
@@ -253,7 +260,7 @@ function renderBanner(r) {
   $('barrierTxt').textContent = `Barrier: ${closed ? 'closed' : 'open'}${barrierMode === 'auto' ? ' (auto)' : ' (manual)'}`;
   $('alarmTxt').textContent = r.state === 0 ? 'Local alarm: off' : silenced ? 'Local alarm: silenced' : r.state === 2 ? 'Local alarm: sounding' : 'Local alarm: beep every 10 s';
   $('sinceTxt').textContent = `${NAMES[r.state]} since ${fmtT.format(stateSince || r.ts)}`;
-  $('seen').textContent = `Last reading ${fmtTs.format(r.ts)}`;
+  $('seen').textContent = `${online === false ? 'Last seen' : 'Last reading'} ${fmtTs.format(r.ts)}`;
   $('rssi').textContent = r.rssi ? `Wi-Fi ${r.rssi} dBm` : 'Wi-Fi –';
 
   $('kLvl').textContent = r.lvl_cm != null ? `${r.lvl_cm.toFixed(0)} cm` : `${pct}%`;
@@ -265,7 +272,7 @@ function renderBanner(r) {
   $('kRain').textContent = r.rain ? 'Raining' : 'Dry';
   $('kRainS').textContent = r.rain === 2 ? 'Heavy' : r.rain === 1 ? 'Light' : 'No rain on sensor';
   $('kSoil').textContent = r.soil != null ? `${r.soil.toFixed(0)}%` : '–';
-  $('kSoilS').textContent = r.soil >= cfg.soilSat ? 'Saturated: earlier Watch' : 'Absorbing rain';
+  $('kSoilS').textContent = r.soil == null ? 'No reading' : r.soil >= cfg.soilSat ? 'Saturated: earlier Watch' : 'Absorbing rain';
   $('kAir').textContent = r.temp != null ? `${r.temp.toFixed(1)} °C` : '–';
   $('kAirS').textContent = r.rh != null ? `${r.rh.toFixed(0)}% humidity` : '';
 }
@@ -286,6 +293,7 @@ function logLabel(ev) {
     return { kind: idx, tagText: NAMES[idx] ?? 'State', text: `${dispState(ev.from)} → ${dispState(ev.to)}`, lvl: ev.lvl_pct, rise: ev.rise };
   }
   if (ev.type === 'offline') return { kind: 'x', tagText: 'Node', text: 'Node offline', lvl: null, rise: null };
+  if (ev.type === 'online') return { kind: 'x', tagText: 'Node', text: 'Node online', lvl: null, rise: null };
   if (ev.type === 'cmd') return { kind: 'x', tagText: 'Command', text: `Command: ${ev.cmd}`, lvl: null, rise: null };
   if (ev.type === 'cmd_ack') return ev.ok
     ? { kind: 'x', tagText: 'Node', text: `Node confirmed: ${ev.cmd}`, lvl: null, rise: null }
@@ -325,20 +333,22 @@ function setControlsEnabled(enabled) {
 }
 function setOnline(isOnline) {
   online = isOnline;
+  document.querySelector('.kpis').style.opacity = isOnline === false ? '.5' : '';
   $('onDot').style.background = isOnline === false ? C.danger : isOnline === null ? C.watch : C.ok;
   $('onTxt').textContent = isOnline === false ? `${CONFIG.dev} offline` : isOnline === null ? 'Reconnecting to server…' : `${CONFIG.dev} online`;
   setControlsEnabled(isOnline === true);
 }
-async function runCommand(cmd, label, els, mode) {
+async function runCommand(cmd, label, els, extra) {
   if (!online) { say('ctlStatus', `${label}: the node is offline.`); return; }
   if (pending) { say('ctlStatus', 'Wait for the previous command to finish.'); return; }
   for (const el of els) el.disabled = true;
   say('ctlStatus', `${label}: sent, waiting for the node.`);
+  const mine = pending = { cmd: cmd.cmd, label, els, extra };    // set before sending: the ack can beat the HTTP response
   const res = await source.command(cmd);
-  if (!res.ok) { for (const el of els) el.disabled = false; say('ctlStatus', `${label}: ${res.error}`); return; }
-  pending = { cmd: cmd.cmd, label, els, mode };
-  pending.timer = setTimeout(() => {
-    if (pending && pending.cmd === cmd.cmd) { for (const el of pending.els) el.disabled = false; say('ctlStatus', `${pending.label}: no reply from the node.`); pending = null; }
+  if (pending !== mine) return;                                  // the ack already arrived and settled it
+  if (!res.ok) { pending = null; for (const el of els) el.disabled = false; say('ctlStatus', `${label}: ${res.error}`); return; }
+  mine.timer = setTimeout(() => {
+    if (pending === mine) { for (const el of els) el.disabled = false; say('ctlStatus', `${label}: no reply from the node.`); pending = null; }
   }, 10000);
 }
 function settleCommand(ev) {
@@ -346,9 +356,10 @@ function settleCommand(ev) {
   if (matched) clearTimeout(pending.timer);
   if (ev.ok && ev.cmd === 'silence') silenced = true;
   if (ev.ok && ev.cmd === 'barrier' && matched) {
-    barrierMode = pending.mode;
+    barrierMode = pending.extra;
     for (const o of document.querySelectorAll('[data-b]')) o.setAttribute('aria-pressed', o.dataset.b === barrierMode ? 'true' : 'false');
   }
+  if (ev.ok && ev.cmd === 'set_thresholds' && matched) applyThr(pending.extra);
   if (matched) {
     for (const el of pending.els) el.disabled = false;
     say('ctlStatus', ev.ok ? `${pending.label}: done.` : `${pending.label}: node refused: ${ev.cmd}${ev.detail ? ', ' + ev.detail : ''}.`);
@@ -364,15 +375,18 @@ for (const b of document.querySelectorAll('[data-r]')) b.addEventListener('click
   setRange(b.dataset.r);
 });
 const fillTh = () => { $('tWp').value = cfg.watchPct; $('tDp').value = cfg.dangerPct; $('tWr').value = cfg.watchRise; $('tDr').value = cfg.dangerRise; };
+function applyThr(t) {            // t uses the API's keys: watch_pct, danger_pct, watch_rise, danger_rise
+  cfg.watchPct = t.watch_pct; cfg.dangerPct = t.danger_pct; cfg.watchRise = t.watch_rise; cfg.dangerRise = t.danger_rise;
+  cfg.watchRiseWet = +(t.watch_rise / 2).toFixed(2);
+  fillTh(); render();
+}
 $('thForm').addEventListener('submit', e => {
   e.preventDefault();
   const n = { watch_pct: +$('tWp').value, danger_pct: +$('tDp').value, watch_rise: +$('tWr').value, danger_rise: +$('tDr').value };
   if (Object.values(n).some(v => !isFinite(v) || v <= 0)) { say('ctlStatus', 'Thresholds must be positive numbers.'); return; }
   if (n.watch_pct >= n.danger_pct) { say('ctlStatus', 'Watch level must be below Danger level.'); return; }
   if (n.watch_rise >= n.danger_rise) { say('ctlStatus', 'Watch rise must be below Danger rise.'); return; }
-  cfg.watchPct = n.watch_pct; cfg.dangerPct = n.danger_pct; cfg.watchRise = n.watch_rise; cfg.dangerRise = n.danger_rise; cfg.watchRiseWet = +(n.watch_rise / 2).toFixed(2);
-  render();
-  runCommand({ cmd: 'set_thresholds', ...n }, 'Thresholds saved', [$('thForm').querySelector('button[type=submit]')]);
+  runCommand({ cmd: 'set_thresholds', ...n }, 'Thresholds saved', [$('thForm').querySelector('button[type=submit]')], n);
 });
 $('speed').addEventListener('change', () => say('ctlStatus', `Demo speed ${$('speed').value}×: each 2 s shows ${2 * $('speed').value} s of the storm.`));
 $('loadBtn').addEventListener('click', () => {
@@ -425,7 +439,21 @@ const handlers = {
   reconnected() { if (everConnected) reloadAll(); everConnected = true; },
 };
 function scheduleReload() { clearTimeout(bufTimer); bufTimer = setTimeout(() => { bufTimer = null; reloadAll(); }, 3000); }
+async function loadDevice() {        // live only: the node's row from /api/devices (demo has none)
+  const d = await source.device();
+  if (!d) return false;
+  setOnline(d.online);
+  if (d.thresholds) applyThr(d.thresholds);
+  if (d.latest) {
+    d.latest.state = toStateIndex(d.latest);
+    if (!S.length || d.latest.ts > S[S.length - 1].ts) { curState = d.latest.state; stateSince = stateSince || d.latest.ts; S.push(d.latest); }
+  } else if (!S.length) {
+    $('stateLine').textContent = `No readings from ${CONFIG.dev} yet.`;
+  }
+  return true;
+}
 async function reloadAll() {
+  await loadDevice();
   hist = await loadHistory(range);
   const evs = await source.events(50);
   E.length = 0; E.push(...evs);
@@ -451,19 +479,7 @@ async function demoStartup() {
 }
 async function liveStartup() {
   try {
-    const devices = await fetch('/api/devices').then(r => r.json());
-    const dev = devices.find(d => d.dev === CONFIG.dev);
-    if (dev) {
-      setOnline(dev.online);
-      if (dev.latest) {
-        const latest = { ...dev.latest, ts: dev.latest.ts * 1000 };
-        latest.state = toStateIndex(latest);
-        curState = latest.state; stateSince = latest.ts;
-        S.push(latest);
-      }
-    } else {
-      $('stateLine').textContent = `No data from ${CONFIG.dev} yet.`;
-    }
+    if (!await loadDevice()) { setOnline(false); $('stateLine').textContent = `No data from ${CONFIG.dev} yet.`; }
   } catch { setOnline(null); }
   hist = await loadHistory(range);
   E.push(...(await source.events(50)));
