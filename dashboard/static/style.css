@@ -1,0 +1,66 @@
+/* VOICE: civic flood-warning console, calm until the water says otherwise
+   IDEA: the warning board at a flood-prone underpass: one state field you can read from across the road
+   PICTURE: the water-level trace against its Watch and Danger lines, shaded by the state it caused
+   COLOUR and TYPE: white ground, drain-water blue for data, green/amber/red only for state; Public Sans
+   LAYOUT: state band full width, KPI row, big level chart, rise chart + event log, controls, data loader */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#0e1316);--ink:light-dark(#10202b,#e5ecf0);--muted:light-dark(#566872,#9cb0bb);
+ --line:light-dark(#dde4e8,#26323b);--soft:light-dark(#f4f7f9,#151d23);
+ --water:light-dark(#0a6a96,#55b7e3);--ok:light-dark(#1d7f46,#3fbf76);--watch:light-dark(#a35f00,#f0a637);
+ --danger:light-dark(#bf262d,#ff6a5f);--on-state:light-dark(#ffffff,#0e1316)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Public Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-weight:600}
+button:hover{border-color:var(--water)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--water);outline-offset:2px}
+.top{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between;padding-block:14px;border-bottom:1px solid var(--line)}
+.brand{font-weight:800;font-size:20px}.brand span{font-weight:400;color:var(--muted);font-size:15px;margin-left:8px}
+.node{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:baseline}
+.state{background:var(--ok);color:var(--on-state);transition:background .4s}
+body[data-state="1"] .state{background:var(--watch)}body[data-state="2"] .state{background:var(--danger)}
+.state h1{margin:0;font-size:clamp(36px,6vw,52px);line-height:1.05;font-weight:800;text-wrap:balance}
+.state p{margin:8px 0 0;font-size:clamp(17px,2vw,21px);max-width:60ch}
+.state .meta{display:flex;flex-wrap:wrap;gap:6px 28px;margin-top:14px;font-size:14px;opacity:.92}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px;margin-bottom:20px}
+.kpi{background:var(--soft);border-radius:10px;padding:14px 16px}
+.kpi .l{font-size:13px;color:var(--muted)}
+.kpi .v{font-size:clamp(24px,3vw,30px);font-weight:800;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums}
+.kpi .s{font-size:13px;color:var(--muted)}
+.meter{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}.meter i{display:block;height:100%;background:var(--water)}
+.card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:20px;background:var(--bg)}
+.head{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;margin-bottom:8px}
+h2{font-size:17px;margin:0}
+.seg{display:flex;gap:6px;flex-wrap:wrap}.seg button[aria-pressed=true]{background:var(--water);border-color:var(--water);color:var(--bg)}
+.chartbox{position:relative;height:clamp(240px,38vh,360px)}.chartbox.sm{height:220px}
+.note{font-size:13px;color:var(--muted);margin:8px 0 0}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.grid2 .card{margin-bottom:0}
+.grid2+.card{margin-top:20px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:start;font-size:13px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:7px 8px;vertical-align:top}
+td.n{text-align:end;white-space:nowrap;font-variant-numeric:tabular-nums}td.t{white-space:nowrap}
+.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;color:var(--on-state);background:var(--ok)}
+.tag.w{background:var(--watch)}.tag.d{background:var(--danger)}.tag.x{background:var(--muted)}
+.loglist{max-height:290px;overflow-y:auto}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:18px}
+.ctl h3{font-size:14px;margin:0 0 8px;color:var(--muted);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.th{display:grid;grid-template-columns:1fr 92px;gap:6px 10px;align-items:center;font-size:14px}
+.th input{min-height:44px;width:100%;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:16px}
+.status{font-size:14px;color:var(--muted);min-height:1.5em;margin-top:10px}
+details{border-top:1px solid var(--line);padding-top:14px}summary{cursor:pointer;font-weight:600}
+textarea{width:100%;min-height:120px;margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px;font-family:ui-monospace,Menlo,monospace}
+.fine{font-size:13px;color:var(--muted)}
+.speed{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.speed select{min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 8px;font-size:16px}
+.live-only{display:none}body[data-mode="live"] .live-only{display:revert}body[data-mode="live"] .demo-only{display:none}
+#probe{position:absolute;width:0;height:0;overflow:hidden}
+@media(max-width:820px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}td,th{padding:6px 4px}.hide-sm{display:none}}
+@media(prefers-reduced-motion:reduce){.state{transition:none}}

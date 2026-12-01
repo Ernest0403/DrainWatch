@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DrainWatch dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-state="0">
+<header class="band top wrap">
+  <div class="brand">DrainWatch <span id="siteTxt">Drain A, USM Penang &middot; depth 120 cm</span></div>
+  <div class="node"><span><i class="dot" id="onDot"></i><span id="onTxt">dw-node-01 online</span></span><span id="seen">Last reading &ndash;</span><span id="rssi">Wi-Fi &ndash;</span></div>
+</header>
+
+<section class="state band" aria-live="polite">
+  <div class="wrap">
+    <h1 id="stateWord">Normal</h1>
+    <p id="stateLine">Loading readings&hellip;</p>
+    <div class="meta"><span id="barrierTxt">Barrier: open</span><span id="sinceTxt"></span><span id="alarmTxt">Local alarm: off</span></div>
+  </div>
+</section>
+
+<main class="band"><div class="wrap">
+  <div class="kpis">
+    <div class="kpi"><div class="l">Water level</div><div class="v" id="kLvl">&ndash;</div><div class="s" id="kLvlS">&ndash;</div><div class="meter"><i id="kLvlM" style="width:0"></i></div></div>
+    <div class="kpi"><div class="l">Rise rate, last 60 s</div><div class="v" id="kRise">&ndash;</div><div class="s" id="kRiseS">&ndash;</div></div>
+    <div class="kpi"><div class="l">Rain</div><div class="v" id="kRain">&ndash;</div><div class="s" id="kRainS">&ndash;</div></div>
+    <div class="kpi"><div class="l">Ground saturation</div><div class="v" id="kSoil">&ndash;</div><div class="s" id="kSoilS">&ndash;</div></div>
+    <div class="kpi"><div class="l">Air</div><div class="v" id="kAir">&ndash;</div><div class="s" id="kAirS">&ndash;</div></div>
+  </div>
+
+  <section class="card">
+    <div class="head">
+      <h2>Water level, % of drain depth</h2>
+      <div class="seg" role="group" aria-label="Time range">
+        <button data-r="1h" aria-pressed="true">1 h</button><button data-r="6h" aria-pressed="false">6 h</button><button data-r="24h" aria-pressed="false">24 h</button><button data-r="7d" aria-pressed="false">7 d</button>
+      </div>
+    </div>
+    <div class="chartbox"><canvas id="lvl" aria-label="Water level over time with Watch and Danger thresholds"></canvas></div>
+    <p class="note">Dashed lines: Watch and Danger thresholds. Shading: time the node spent in Watch (amber) or Danger (red). Hollow dots: readings back-filled after a Wi-Fi drop.</p>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <div class="head"><h2>Rise rate, cm/min</h2></div>
+      <div class="chartbox sm"><canvas id="rise" aria-label="Rise rate over time"></canvas></div>
+      <p class="note">Blue shading: raining. Dashed line: Danger rise rate.</p>
+    </section>
+    <section class="card">
+      <div class="head"><h2>Event log</h2></div>
+      <div class="loglist"><table><thead><tr><th>Time</th><th>Event</th><th class="hide-sm">Level</th><th class="hide-sm">Rise</th></tr></thead><tbody id="log"></tbody></table></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="head"><h2>Controls</h2>
+      <label class="speed demo-only">Demo speed <select id="speed"><option value="1">1&times; (real time)</option><option value="10">10&times;</option><option value="30" selected>30&times;</option></select></label>
+    </div>
+    <div class="ctl">
+      <div><h3>Alarm</h3><div class="row"><button id="silence">Silence buzzer</button><button id="test">Test alarm (5 s)</button></div></div>
+      <div><h3>Underpass barrier</h3><div class="seg" role="group" aria-label="Barrier mode"><button data-b="auto" aria-pressed="true">Auto</button><button data-b="open" aria-pressed="false">Open</button><button data-b="close" aria-pressed="false">Close</button></div></div>
+      <form id="thForm"><h3>Thresholds</h3>
+        <div class="th">
+          <label for="tWp">Watch level, %</label><input id="tWp" type="number" min="10" max="95" step="1">
+          <label for="tDp">Danger level, %</label><input id="tDp" type="number" min="20" max="100" step="1">
+          <label for="tWr">Watch rise, cm/min</label><input id="tWr" type="number" min="0.1" max="10" step="0.1">
+          <label for="tDr">Danger rise, cm/min</label><input id="tDr" type="number" min="0.5" max="20" step="0.1">
+        </div>
+        <div class="row" style="margin-top:10px"><button type="submit">Save thresholds</button></div>
+      </form>
+    </div>
+    <div class="status" id="ctlStatus" role="status"></div>
+    <p class="fine">These controls call <code>POST /api/cmd</code>, which publishes to <code>drainwatch/<span id="devTxt">dw-node-01</span>/cmd</code>.</p>
+  </section>
+
+  <details class="demo-only">
+    <summary>Load your own readings</summary>
+    <p class="fine">Paste the JSON array returned by <code>/api/history</code>: objects with <code>ts</code> (ISO time or epoch seconds), <code>lvl_pct</code>, and optionally <code>rise</code>, <code>rain</code>, <code>soil</code>, <code>temp</code>, <code>rh</code>. The demo stops and the charts show your data.</p>
+    <textarea id="paste" spellcheck="false" placeholder='[{"ts":"2026-12-10T14:30:00Z","lvl_pct":46.2,"rise":1.1,"rain":1}]'></textarea>
+    <div class="row"><button id="loadBtn">Load readings</button></div>
+    <div class="status" id="pasteStatus" role="status"></div>
+  </details>
+  <p class="fine demo-only">Sample data: a simulated storm on a 120 cm drain, run through the same Watch/Danger rules as the firmware. Not real measurements.</p>
+</div></main>
+<span id="probe"></span>
+
+<script>window.DW_CONFIG = {{ cfg|tojson }};</script>
+<script src="/static/vendor/chart.umd.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
