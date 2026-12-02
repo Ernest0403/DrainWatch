@@ -57,7 +57,7 @@ def create_app(db, bus):
         dev = request.args.get("dev", default_dev)
         row = db.devices.find_one({"_id": dev}) or {}
         cfg = {"live": True, "dev": dev, "site": row.get("site") or os.environ.get("DW_SITE", "DrainWatch"),
-               "depthCm": float(os.environ.get("DW_DEPTH_CM", "120"))}
+               "depthCm": float(os.environ.get("DW_DEPTH_CM", "4"))}
         return render_template("index.html", cfg=cfg)
 
     @app.get("/api/devices")

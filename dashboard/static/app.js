@@ -2,10 +2,10 @@
 /* ========================================================================
    1. Config and shared state
    ======================================================================== */
-const CONFIG = Object.assign({ dev: 'dw-node-01', site: 'DrainWatch', depthCm: 120 }, window.DW_CONFIG || {});
+const CONFIG = Object.assign({ dev: 'dw-node-01', site: 'DrainWatch', depthCm: 4 }, window.DW_CONFIG || {});
 const NAMES = ['Normal', 'Watch', 'Danger'];
 const STATE_IDX = { NORMAL: 0, WATCH: 1, DANGER: 2 };
-const cfg = { watchPct: 50, dangerPct: 80, watchRise: 1.0, dangerRise: 3.0, soilSat: 80 };
+const cfg = { watchPct: 50, dangerPct: 80, watchRise: 0.5, dangerRise: 1.5, soilSat: 80 };
 const $ = id => document.getElementById(id);
 const fmtT = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-digit', hour12: false });
 const fmtTs = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -155,7 +155,7 @@ function renderBanner(r) {
   $('seen').textContent = `${online === false ? 'Last seen' : 'Last reading'} ${fmtTs.format(r.ts)}`;
   $('rssi').textContent = r.rssi ? `Wi-Fi ${r.rssi} dBm` : 'Wi-Fi –';
 
-  $('kLvl').textContent = r.lvl_cm != null ? `${r.lvl_cm.toFixed(0)} cm` : `${pct}%`;
+  $('kLvl').textContent = r.lvl_cm != null ? `${r.lvl_cm.toFixed(1)} cm` : `${pct}%`;
   $('kLvlS').textContent = `${pct}% of ${CONFIG.depthCm} cm depth`;
   $('kLvlM').style.width = Math.min(100, r.lvl_pct) + '%';
   $('kLvlM').style.background = r.state === 2 ? C.danger : r.state === 1 ? C.watch : C.water;
@@ -285,6 +285,7 @@ $('thForm').addEventListener('submit', e => {
    ======================================================================== */
 const handlers = {
   reading(r) {
+    if (typeof r.lvl_pct !== 'number' || typeof r.rise !== 'number') return;   // failed level read; ingest rejects it too
     if (r.buf) { scheduleReload(); return; }
     r.state = toStateIndex(r);
     if (r.state !== curState) { curState = r.state; stateSince = r.ts; silenced = false; }

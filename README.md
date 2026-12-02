@@ -107,7 +107,7 @@ python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
 | --- | --- | --- |
 | `MQTT_HOST`, `MQTT_PORT` | `127.0.0.1`, `1883` | ingest, dashboard |
 | `MONGO_URI` | `mongodb://127.0.0.1:27017/` | ingest, dashboard |
-| `DW_DEV`, `DW_SITE`, `DW_DEPTH_CM` | `dw-node-01`, `DrainWatch`, `120` | dashboard page defaults |
+| `DW_DEV`, `DW_SITE`, `DW_DEPTH_CM` | `dw-node-01`, `DrainWatch`, `4` | dashboard page defaults |
 
 ## API
 
