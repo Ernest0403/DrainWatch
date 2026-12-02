@@ -1,0 +1,16 @@
+# /etc/systemd/system/drainwatch-dashboard.service
+# -w 1 is required: the MQTT bus lives inside one worker process and fans out to every browser.
+[Unit]
+Description=DrainWatch dashboard
+After=network.target mongod.service mosquitto.service
+Wants=mongod.service mosquitto.service
+
+[Service]
+WorkingDirectory=/opt/drainwatch/dashboard
+Environment=DW_DEV=dw-node-01 DW_SITE="Drain A, USM Penang" DW_DEPTH_CM=4
+ExecStart=/opt/drainwatch/venv/bin/gunicorn -w 1 -k gthread --threads 16 -b 0.0.0.0:5000 wsgi:app
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
