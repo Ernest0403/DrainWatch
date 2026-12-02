@@ -10,8 +10,8 @@ import time
 import paho.mqtt.client as mqtt
 
 STATES = ("NORMAL", "WATCH", "DANGER")
-DEFAULT_THR = {"watch_pct": 50.0, "danger_pct": 80.0, "watch_rise": 1.0, "danger_rise": 3.0}
-DEPTH_CM = 120.0
+DEFAULT_THR = {"watch_pct": 50.0, "danger_pct": 80.0, "watch_rise": 0.5, "danger_rise": 1.5}
+DEPTH_CM = 4.0
 SOIL_SAT, HOLD_S = 80, 60
 
 
