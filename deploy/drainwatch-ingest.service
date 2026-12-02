@@ -1,0 +1,14 @@
+# /etc/systemd/system/drainwatch-ingest.service
+[Unit]
+Description=DrainWatch ingest
+After=network.target mongod.service mosquitto.service
+Wants=mongod.service mosquitto.service
+
+[Service]
+WorkingDirectory=/opt/drainwatch/cloud/ingest
+ExecStart=/opt/drainwatch/venv/bin/python ingest.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
