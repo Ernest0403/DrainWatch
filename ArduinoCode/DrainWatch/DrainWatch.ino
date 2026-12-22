@@ -40,9 +40,10 @@
 // ---- DHT Sensor Type ----
 #define DHT_TYPE        DHT11
 
-// ---- SG90 Servo Angles ----
-#define SERVO_OPEN_DEG   15
-#define SERVO_CLOSED_DEG 105
+// ---- SG90 Servo Angles & Smooth Ramp ----
+#define SERVO_OPEN_DEG    15
+#define SERVO_CLOSED_DEG  105
+#define SERVO_STEP_DEG    3    // 3 deg every 20 ms -> 90 deg in 0.6 s (low current spike)
 
 // ---- Calibration (HW-038: ~600 dry, ~1200 yellow, ~1500 red) ----
 #define DRAIN_DEPTH_CM  4.0f
@@ -60,12 +61,12 @@ enum State : uint8_t { NORMAL = 0, WATCH = 1, DANGER = 2 };
 enum BarrierMode : uint8_t { BARRIER_AUTO = 0, BARRIER_OPEN = 1, BARRIER_CLOSE = 2 };
 
 struct Config {
-  float watchPct      = 55.0f;  // Triggers Yellow at raw ~1150 (1200 = 60%)
-  float dangerPct     = 85.0f;  // Triggers Red + Servo at raw ~1450 (1500 = 90%)
-  float watchRise     = 0.05f;
-  float watchRiseWet  = 0.025f;
-  float dangerRise    = 0.15f;
-  int   soilSaturated = 80;
+  float watchPct      = 50.0f;   // Level >= 50% -> WATCH
+  float dangerPct     = 80.0f;   // Level >= 80% -> DANGER
+  float watchRise     = 0.0083f; // cm/s (raining, soil < 80%)
+  float watchRiseWet  = 0.0042f; // cm/s (raining, soil >= 80%)
+  float dangerRise    = 0.5f;    // cm/s -> DANGER
+  int   soilSaturated = 80;      // % soil moisture threshold
 };
 
 struct Reading {
@@ -94,9 +95,8 @@ static int       lastLevelRaw = 0;
 
 // ---- Alarm / Actuator State ----
 static uint32_t clearSince     = 0;
-static int      lastServoAngle = -1;
-static uint32_t servoMoveMs    = 0;
-static bool     servoActive    = false;
+static int      curServoDeg    = SERVO_OPEN_DEG;
+static int      targetServoDeg = SERVO_OPEN_DEG;
 
 // ---- Network & PSRAM Offline Buffer ----
 static WiFiClient   netClient;
@@ -113,6 +113,7 @@ static Reading*     ring       = nullptr;
 static size_t       ringHead   = 0, ringCount = 0;
 static uint32_t     bootId     = 0, seqNo = 0;
 static bool         ntpStarted = false;
+static uint32_t     lastWifiTry = 0;
 
 // ---- Main Loop State ----
 static State    curState    = NORMAL;
@@ -206,7 +207,7 @@ void readDht(float &tempC, float &rhPct) {
 }
 
 // ============================================================
-// 4. STATE MACHINE & OUTPUTS (R/Y/G LEDs + Native SG90 + Piezo)
+// 4. STATE MACHINE & OUTPUTS (R/Y/G LEDs + Soft-Start SG90 + Piezo)
 // ============================================================
 
 // Drives SG90 directly on LEDC Channel 0 (Timer 0, 50 Hz, 14-bit)
@@ -225,43 +226,55 @@ void alarmInit() {
   digitalWrite(LED_YELLOW_PIN, LOW);
   digitalWrite(LED_GREEN_PIN, LOW);
 
-  // 1. SG90 Servo locked to Channel 0 (Timer 0, 50 Hz, 14-bit)
+  // 1. SG90 Servo attached ONCE to Channel 0 (continuous 50 Hz PWM)
   ledcAttachChannel(SERVO_PIN, 50, 14, 0);
-  writeServoDeg(SERVO_OPEN_DEG);
-  lastServoAngle = SERVO_OPEN_DEG;
-  servoMoveMs    = millis();
-  servoActive    = true;
+  curServoDeg    = SERVO_OPEN_DEG;
+  targetServoDeg = SERVO_OPEN_DEG;
+  writeServoDeg(curServoDeg);
 
-  // 2. Piezo Buzzer fixed at 2000 Hz on Channel 4 (Timer 2)
+  // 2. Piezo Buzzer fixed at 2000 Hz on Channel 4 (Timer 2 — separate timer)
   ledcAttachChannel(BUZZER_PIN, 2000, 8, 4);
   ledcWrite(BUZZER_PIN, 0);
 }
 
-// Level-only state mapping:
-//   < 55%       -> NORMAL (Green)
-//   55% – 84%   -> WATCH  (Yellow)
-//   >= 85%      -> DANGER (Red + Servo Closed)
+// Flowchart Conditions + Fast 2 s Demo Downgrade Hold:
+//   DANGER: lvl >= 80% OR rise >= 0.5 cm/s
+//   WATCH : lvl >= 50%, OR (raining AND rise >= riseLimit)
+//           where riseLimit = 0.0042 cm/s (soil >= 80%) else 0.0083 cm/s
+//   NORMAL: otherwise
 State evaluateState(float pct, float rise, bool raining, int soilPct, State cur) {
-  (void)rise; (void)raining; (void)soilPct;
+  State target = NORMAL;
+
+  if (pct >= cfg.dangerPct || rise >= cfg.dangerRise) {
+    target = DANGER;
+  } else if (pct >= cfg.watchPct) {
+    target = WATCH;
+  } else if (raining) {
+    float riseLimit = (soilPct >= cfg.soilSaturated) ? cfg.watchRiseWet : cfg.watchRise;
+    if (rise >= riseLimit) {
+      target = WATCH;
+    }
+  }
 
   // Escalate immediately
-  if (pct >= 85.0f) { clearSince = 0; return DANGER; }
-  if (cur == NORMAL && pct >= 55.0f) { clearSince = 0; return WATCH; }
+  if (target > cur) {
+    clearSince = 0;
+    return target;
+  }
 
-  // Hysteresis: must drop well below threshold for 2 s before going down
-  State target = cur;
-  if (cur == DANGER && pct < 70.0f) target = (pct >= 55.0f) ? WATCH : NORMAL;
-  if (cur == WATCH  && pct < 40.0f) target = NORMAL;
-
+  // Downgrade only after lower state holds for 2 s
   if (target < cur) {
     if (clearSince == 0) clearSince = millis();
-    if (millis() - clearSince >= 2000UL) { clearSince = 0; return target; }
-  } else {
-    clearSince = 0;
+    if (millis() - clearSince >= 2000UL) {
+      clearSince = 0;
+      return target;
+    }
+    return cur;
   }
+
+  clearSince = 0;
   return cur;
 }
-
 
 void driveOutputs(State state, uint32_t nowMs) {
   bool testing = (testAlarmUntil != 0 && (int32_t)(testAlarmUntil - nowMs) > 0);
@@ -281,36 +294,36 @@ void driveOutputs(State state, uint32_t nowMs) {
   digitalWrite(LED_YELLOW_PIN, yellowOn ? HIGH : LOW);
   digitalWrite(LED_GREEN_PIN,  greenOn  ? HIGH : LOW);
 
-  // 2. Built-in Piezo Buzzer (toggle duty only — no frequency-change glitches)
+  // 2. Smooth Soft-Start SG90 Servo (steps 3 deg every 20 ms to prevent VUSB brownout)
+  int desiredDeg = (barrierMode == BARRIER_OPEN)  ? SERVO_OPEN_DEG :
+                   (barrierMode == BARRIER_CLOSE) ? SERVO_CLOSED_DEG :
+                   (eff == DANGER)                ? SERVO_CLOSED_DEG : SERVO_OPEN_DEG;
+
+  if (desiredDeg != targetServoDeg) {
+    Serial.printf(">>> SERVO TARGET: %d -> %d deg\n", curServoDeg, desiredDeg);
+    targetServoDeg = desiredDeg;
+  }
+
+  bool servoMoving = (curServoDeg != targetServoDeg);
+  if (servoMoving) {
+    if (curServoDeg < targetServoDeg) {
+      curServoDeg = min(curServoDeg + SERVO_STEP_DEG, targetServoDeg);
+    } else {
+      curServoDeg = max(curServoDeg - SERVO_STEP_DEG, targetServoDeg);
+    }
+    writeServoDeg(curServoDeg);
+  }
+
+  // 3. Built-in Piezo Buzzer (paused briefly while servo steps to avoid combined current spike)
   static bool lastBuzzOn = false;
   bool buzzOn = false;
-  if (!buzzerSilenced && eff != NORMAL) {
+  if (!buzzerSilenced && !servoMoving && eff != NORMAL) {
     buzzOn = (eff == WATCH) ? yellowOn : redOn;
   }
   if (buzzOn != lastBuzzOn) {
     ledcWrite(BUZZER_PIN, buzzOn ? 128 : 0);
     lastBuzzOn = buzzOn;
   }
-
-  // 3. Simple SG90 Servo (attaches only to move, then detaches completely)
-  int angle = (barrierMode == BARRIER_OPEN)  ? SERVO_OPEN_DEG :
-              (barrierMode == BARRIER_CLOSE) ? SERVO_CLOSED_DEG :
-              (eff == DANGER)                ? SERVO_CLOSED_DEG : SERVO_OPEN_DEG;
-
-  if (angle != lastServoAngle) {
-    Serial.printf(">>> SERVO MOVE: %d -> %d deg\n", lastServoAngle, angle);
-    ledcAttachChannel(SERVO_PIN, 50, 14, 0);
-    writeServoDeg(angle);
-    lastServoAngle = angle;
-    servoMoveMs    = nowMs;
-    servoActive    = true;
-  } else if (servoActive && (nowMs - servoMoveMs >= 600UL)) {
-    ledcDetach(SERVO_PIN);       // Completely disconnect PWM
-    pinMode(SERVO_PIN, OUTPUT);
-    digitalWrite(SERVO_PIN, LOW);
-    servoActive = false;
-  }
-
 }
 
 // ============================================================
@@ -318,13 +331,13 @@ void driveOutputs(State state, uint32_t nowMs) {
 // ============================================================
 
 void loadConfig() {
-  prefs.begin("drainwatch_cal", true); // Fresh namespace for 55% / 85% defaults
-  cfg.watchPct   = prefs.getFloat("wPct",  cfg.watchPct);
-  cfg.dangerPct  = prefs.getFloat("dPct",  cfg.dangerPct);
-  cfg.watchRise  = prefs.getFloat("wRise", cfg.watchRise);
-  cfg.dangerRise = prefs.getFloat("dRise", cfg.dangerRise);
+  prefs.begin("drainwatch_demo", true);
+  cfg.watchPct     = prefs.getFloat("wPct",     cfg.watchPct);
+  cfg.dangerPct    = prefs.getFloat("dPct",     cfg.dangerPct);
+  cfg.watchRise    = prefs.getFloat("wRise",    cfg.watchRise);
+  cfg.watchRiseWet = prefs.getFloat("wRiseWet", cfg.watchRiseWet);
+  cfg.dangerRise   = prefs.getFloat("dRise",    cfg.dangerRise);
   prefs.end();
-  cfg.watchRiseWet = cfg.watchRise / 2.0f;
 
   snprintf(telemetryTopic, sizeof telemetryTopic, "drainwatch/%s/telemetry", DEVICE_ID);
   snprintf(eventTopic,     sizeof eventTopic,     "drainwatch/%s/event",     DEVICE_ID);
@@ -333,11 +346,12 @@ void loadConfig() {
 }
 
 void saveConfig() {
-  prefs.begin("drainwatch_cal", false);
-  prefs.putFloat("wPct",  cfg.watchPct);
-  prefs.putFloat("dPct",  cfg.dangerPct);
-  prefs.putFloat("wRise", cfg.watchRise);
-  prefs.putFloat("dRise", cfg.dangerRise);
+  prefs.begin("drainwatch_demo", false);
+  prefs.putFloat("wPct",     cfg.watchPct);
+  prefs.putFloat("dPct",     cfg.dangerPct);
+  prefs.putFloat("wRise",    cfg.watchRise);
+  prefs.putFloat("wRiseWet", cfg.watchRiseWet);
+  prefs.putFloat("dRise",    cfg.dangerRise);
   prefs.end();
 }
 
@@ -418,6 +432,7 @@ static bool mqttConnect() {
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setBufferSize(512);
   mqtt.setKeepAlive(30);
+  mqtt.setSocketTimeout(2); // Prevents 15 s freeze if broker drops
   mqtt.setCallback(onCommand);
 
   if (!mqtt.connect(DEVICE_ID, statusTopic, 1, true, "{\"online\":false}")) {
@@ -430,10 +445,15 @@ static bool mqttConnect() {
 }
 
 void netConnectLoop() {
+  uint32_t now = millis();
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Connecting Wi-Fi...");
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    if (lastWifiTry == 0 || (now - lastWifiTry >= 15000UL)) {
+      lastWifiTry = now;
+      Serial.println("Connecting Wi-Fi...");
+      WiFi.mode(WIFI_STA);
+      WiFi.setTxPower(WIFI_POWER_13dBm); // Lower peak TX current to protect VUSB
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
     return;
   }
   if (!ntpStarted) {
@@ -462,7 +482,7 @@ static bool publishReading(const Reading& r) {
   doc["ts"]       = r.ts;
   doc["lvl_cm"]   = roundf(r.lvlCm * 100.0f) / 100.0f;
   doc["lvl_pct"]  = roundf(r.lvlPct * 10.0f) / 10.0f;
-  doc["rise"]     = roundf(r.rise * 1000.0f) / 1000.0f;
+  doc["rise"]     = roundf(r.rise * 10000.0f) / 10000.0f;
   doc["rain"]     = r.rain;
   doc["rain_raw"] = r.rainRaw;
   doc["soil"]     = r.soil;
@@ -503,7 +523,7 @@ void publishStateEvent(State from, State to, float lvlPct, float rise) {
   doc["from"]    = STATE_NAMES[from];
   doc["to"]      = STATE_NAMES[to];
   doc["lvl_pct"] = roundf(lvlPct * 10.0f) / 10.0f;
-  doc["rise"]    = roundf(rise * 1000.0f) / 1000.0f;
+  doc["rise"]    = roundf(rise * 10000.0f) / 10000.0f;
 
   char out[256];
   size_t n = serializeJson(doc, out, sizeof out);
@@ -517,7 +537,7 @@ void publishStateEvent(State from, State to, float lvlPct, float rise) {
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Serial.println("DrainWatch booting (calibrated + auto-relax SG90)...");
+  Serial.println("DrainWatch booting (soft-start SG90 + power-safe mode)...");
 
   loadConfig();
   sensorsInit();
@@ -548,8 +568,8 @@ void loop() {
       if (next != curState) {
         buzzerSilenced = false;
         publishStateEvent(curState, next, lastLvlPct, lastRise);
-        Serial.printf("State: %s -> %s (lvl=%.1f%%, raw=%d)\n",
-                      STATE_NAMES[curState], STATE_NAMES[next], lastLvlPct, lastLevelRaw);
+        Serial.printf("State: %s -> %s (lvl=%.1f%%, rise=%.4f cm/s, raw=%d)\n",
+                      STATE_NAMES[curState], STATE_NAMES[next], lastLvlPct, lastRise, lastLevelRaw);
         curState = next;
       }
     }
@@ -561,8 +581,8 @@ void loop() {
     readDht(lastTemp, lastRh);
   }
 
-  // 3. Drive LEDs, buzzer & servo (every 50 ms)
-  if (now - tOut >= 50UL) {
+  // 3. Drive LEDs, smooth-ramp servo & buzzer (every 20 ms)
+  if (now - tOut >= 20UL) {
     tOut = now;
     driveOutputs(curState, now);
   }
@@ -589,12 +609,12 @@ void loop() {
       };
       sendOrBuffer(r);
       Serial.printf(
-        "Telemetry [%s]: %.2f cm (%.1f%% raw=%d) | rain=%u (raw=%u) | soil=%u%% | DHT=%.1fC %.1f%% | state=%s servo=%d\n",
+        "Telemetry [%s]: %.2f cm (%.1f%% raw=%d) rise=%.4f cm/s | rain=%u (raw=%u) | soil=%u%% | DHT=%.1fC %.1f%% | state=%s servo=%d\n",
         mqtt.connected() ? "MQTT OK" : "BUFFERED",
-        r.lvlCm, r.lvlPct, lastLevelRaw,
+        r.lvlCm, r.lvlPct, lastLevelRaw, r.rise,
         r.rain, r.rainRaw, r.soil,
         r.temp, r.rh,
-        STATE_NAMES[r.state], lastServoAngle
+        STATE_NAMES[r.state], curServoDeg
       );
     }
   }
