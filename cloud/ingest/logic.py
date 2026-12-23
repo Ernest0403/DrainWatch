@@ -1,6 +1,7 @@
 # cloud/ingest/logic.py: pure functions and DB helpers for ingest. No MQTT in here, so it is testable.
 import logging
 from datetime import datetime, timezone
+from statistics import median
 
 from pymongo import ReturnDocument, errors
 
@@ -15,6 +16,7 @@ BARRIER_MODES = ("auto", "open", "close")   # `bm`: barrier mode the node is in;
 BLOCK_MIN_PCT = 25                # below this the drain counts as empty enough
 BLOCK_DROP_PCT = 5                # a fall of this much means it is draining
 BLOCK_GAP_S = 60                  # after a gap in the readings the wait starts again: it may have rained in between
+BLOCK_SMOOTH = 15                 # judge the middle value of this many readings: the sensor jumps for a reading or two
 log = logging.getLogger("ingest")
 
 
@@ -85,15 +87,20 @@ def record_reading(db, doc):
 def check_blockage(db, doc, after_s):
     """Track one live reading. Return a blockage event when the warning turns on or off, else None.
     On: `after_s` seconds without rain, following rain, in which the water did not fall by BLOCK_DROP_PCT.
-    Off: the water has fallen by that much, or is below BLOCK_MIN_PCT. The progress is kept in the device
+    Off: the water has fallen by that much, or is below BLOCK_MIN_PCT. "The water" is the median of the last
+    BLOCK_SMOOTH readings, so a single jump does not look like the drain filling or emptying. The progress is kept in the device
     row (`drain`), so a restart of ingest does not lose it. It never changes the node's own state."""
     if doc["buf"]:                                    # a replayed reading says nothing about the drain now
         return None
     row = db.devices.find_one({"_id": doc["dev"]}, {"drain": 1}) or {}
     d = row.get("drain") or {}
-    t, lvl, seen, was = doc["ts"].timestamp(), doc["lvl_pct"], d.get("seen"), d.get("blocked", False)
+    t, seen, was = doc["ts"].timestamp(), d.get("seen"), d.get("blocked", False)
     if seen is not None and t < seen:
         return None
+    gap = seen is not None and t - seen > BLOCK_GAP_S
+    recent = ([] if gap else d.get("recent", []))[1 - BLOCK_SMOOTH:] + [[t, doc["lvl_pct"]]]
+    lvl = round(median(v for _, v in recent), 1)
+    judged = recent[len(recent) // 2][0]              # the median describes about this moment, not now
     rained, since, ref, blocked = d.get("rained", False), d.get("since"), d.get("ref"), was
     if lvl < BLOCK_MIN_PCT:
         rained, since, ref, blocked = False, None, None, False
@@ -101,15 +108,15 @@ def check_blockage(db, doc, after_s):
         ref = lvl if ref is None else max(ref, lvl)   # highest level since the last clear fall
         if ref - lvl >= BLOCK_DROP_PCT:
             since, ref, blocked = None, lvl, False
-        elif seen is not None and t - seen > BLOCK_GAP_S:
+        elif gap:
             since, ref = None, lvl
         if doc["rain"] > 0:
             rained, since = True, None                # water is still coming in: no conclusion yet
         elif rained:
             since = t if since is None else since
-            blocked = blocked or t - since >= after_s
+            blocked = blocked or judged - since >= after_s
     db.devices.update_one({"_id": doc["dev"]}, {"$set": {"drain": {
-        "seen": t, "rained": rained, "since": since, "ref": ref, "blocked": blocked}}})
+        "seen": t, "rained": rained, "since": since, "ref": ref, "blocked": blocked, "recent": recent}}})
     if blocked == was:
         return None
     return {"type": "blockage", "on": blocked, "ts": int(t), "lvl_pct": lvl, "rise": doc["rise"]}

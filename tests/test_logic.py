@@ -176,10 +176,11 @@ def test_no_blockage_while_the_drain_empties(drain):
 def test_blockage_clears_when_the_water_falls(drain):
     drain(60, 1, 5); drain(60, 0, 40)
     assert drain.blocked()
+    assert drain(54, 0, 7) == []                                 # fewer than half of the last 15 readings
     (ev,) = drain(54, 0, 1)
     assert ev["on"] is False and not drain.blocked()
     assert [e["on"] for e in drain(54, 0, 40)] == [True]         # stuck again at the lower level
-    assert [e["on"] for e in drain(10, 0, 1)] == [False]
+    assert [e["on"] for e in drain(10, 0, 8)] == [False]
 
 
 def test_new_rain_restarts_the_wait_and_keeps_an_existing_warning(drain):
@@ -194,6 +195,15 @@ def test_sensor_noise_does_not_hide_a_blockage(drain):
     drain(42, 1, 5)
     evs = [e for i in range(40) for e in drain(42 + (i % 3) - 1, 0, 1)]
     assert [e["on"] for e in evs] == [True]
+
+
+def test_sensor_jumps_do_not_start_or_clear_a_warning(drain):
+    """Jumps like the real sensor's: one or two readings far above or below the level."""
+    def jumpy(secs):
+        return [e for i in range(secs) for e in drain(58 if i % 17 == 5 else 33 if i % 23 == 9 else 43, 0, 1)]
+    drain(43, 1, 20)
+    assert [e["on"] for e in jumpy(60)] == [True]
+    assert jumpy(120) == [] and drain.blocked()
 
 
 def test_gap_and_replayed_readings_do_not_count_as_waiting(drain):
