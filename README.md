@@ -113,7 +113,7 @@ python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
 
 ## API
 
-All timestamps are Unix seconds. `rise` (readings, events, history) and the `watch_rise` and `danger_rise` thresholds are in cm/s, as the firmware sends them. `rise` is the slope over the last 10 s, except when the last 3 s already rise at `danger_rise` or faster: then it is the 3 s slope, so a sudden surge still triggers Danger.
+All timestamps are Unix seconds. `rise` (readings, events, history) and the `watch_rise` and `danger_rise` thresholds are in cm/s, as the firmware sends them. `rise` is the slope over the last 10 s, except when the last 3 s already rise at `danger_rise` or faster: then it is the 3 s slope, so a sudden surge still triggers Danger. The node's level is the median of its last 5 reads, one every 250 ms, so a jump of one or two reads is ignored and a real change shows about 0.5 s later.
 
 | Route | Returns |
 | --- | --- |
