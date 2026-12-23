@@ -14,12 +14,12 @@
 // ============================================================
 
 // ---- Wi-Fi (must be 2.4 GHz) ----
-#define WIFI_SSID       "POCO X8 Pro Max"
-#define WIFI_PASS       "koh040108"
+#define WIFI_SSID       "YOUR_WIFI_SSID"     // set your 2.4 GHz network name here
+#define WIFI_PASS       "YOUR_WIFI_PASSWORD" // set your Wi-Fi password here
 
 // ---- MQTT Broker ----
-#define MQTT_HOST       "10.55.185.11" // Local Docker testing
-//#define MQTT_HOST     "34.31.238.119" // Person 1's GCP VM
+//#define MQTT_HOST       "10.55.185.11" // Local Docker testing
+#define MQTT_HOST     "34.31.238.119" // Person 1's GCP VM
 #define MQTT_PORT       1883
 #define DEVICE_ID       "dw-node-01"
 #define SITE_ID         "drain-a"
