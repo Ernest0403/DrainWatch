@@ -54,7 +54,7 @@ function liveSource(devCfg) {
       const mine = f => e => { const o = JSON.parse(e.data); if (o.dev === devCfg.dev) f(o); };
       es.addEventListener('telemetry', mine(o => on.reading(ms(o))));
       es.addEventListener('event', mine(o => on.event(ms(o))));
-      es.addEventListener('status', mine(o => on.status(o.online)));
+      es.addEventListener('status', mine(o => on.status(o.online, o.thr)));
       es.onerror = () => on.status(null);
       es.onopen = () => on.reconnected?.();
     },
@@ -246,14 +246,16 @@ async function runCommand(cmd, label, els, extra) {
     if (pending === mine) { for (const el of els) el.disabled = false; say('ctlStatus', `${label}: no reply from the node.`); pending = null; }
   }, 10000);
 }
+function setBarrier(mode) {
+  barrierMode = mode;
+  for (const o of document.querySelectorAll('[data-b]')) o.setAttribute('aria-pressed', o.dataset.b === mode ? 'true' : 'false');
+}
 function settleCommand(ev) {
   const matched = !!(pending && pending.cmd === ev.cmd);
   if (matched) clearTimeout(pending.timer);
   if (ev.ok && ev.cmd === 'silence') silenced = true;
-  if (ev.ok && ev.cmd === 'barrier' && matched) {
-    barrierMode = pending.extra;
-    for (const o of document.querySelectorAll('[data-b]')) o.setAttribute('aria-pressed', o.dataset.b === barrierMode ? 'true' : 'false');
-  }
+  if (ev.ok && ev.cmd === 'test_alarm') silenced = false;         // the node un-silences itself for the test
+  if (ev.ok && ev.cmd === 'barrier' && matched) setBarrier(pending.extra);
   if (ev.ok && ev.cmd === 'set_thresholds' && matched) applyThr(pending.extra);
   if (matched) {
     for (const el of pending.els) el.disabled = false;
@@ -292,6 +294,7 @@ const handlers = {
     if (r.buf) { scheduleReload(); return; }
     r.state = toStateIndex(r);
     if (r.state !== curState) { curState = r.state; stateSince = r.ts; silenced = false; }
+    syncNode(r);
     S.push(r);
     while (S.length > 1 && r.ts - S[0].ts > 7 * 86400000) S.shift();
     if (range === '1h') {
@@ -306,9 +309,13 @@ const handlers = {
     if (ev.type === 'cmd_ack') settleCommand(ev);
     render();
   },
-  status(isOnline) { setOnline(isOnline); render(); },
+  status(isOnline, thr) { setOnline(isOnline); if (thr) applyThr(thr); else render(); },
   reconnected() { if (everConnected) reloadAll(); everConnected = true; },
 };
+function syncNode(r) {              // what the node says about itself, if it says anything
+  if (['auto', 'open', 'close'].includes(r.bm)) setBarrier(r.bm);
+  if (r.sil === 0 || r.sil === 1) silenced = r.sil === 1;
+}
 function scheduleReload() { clearTimeout(bufTimer); bufTimer = setTimeout(() => { bufTimer = null; reloadAll(); }, 3000); }
 async function loadDevice() {        // the node's row from /api/devices; false if the node is unknown
   const d = await source.device();
@@ -317,6 +324,7 @@ async function loadDevice() {        // the node's row from /api/devices; false 
   if (d.thresholds) applyThr(d.thresholds);
   if (d.latest) {
     d.latest.state = toStateIndex(d.latest);
+    syncNode(d.latest);
     if (!S.length || d.latest.ts > S[S.length - 1].ts) { curState = d.latest.state; stateSince = stateSince || d.latest.ts; S.push(d.latest); }
   } else if (!S.length) {
     $('stateLine').textContent = `No readings from ${CONFIG.dev} yet.`;
