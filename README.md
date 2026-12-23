@@ -116,12 +116,14 @@ All timestamps are Unix seconds. `rise` (readings, events, history) and the `wat
 | Route | Returns |
 | --- | --- |
 | `GET /` | The page, with `window.DW_CONFIG = {live, dev, site, depthCm}`; `?dev=` selects the node |
-| `GET /api/devices` | `[{dev, site, online, last_seen, state, latest}]`, plus `thresholds` when the node reported them |
+| `GET /api/devices` | `[{dev, site, online, last_seen, state, latest}]`, plus `thresholds` when the node reported them. `latest` includes `bm` (barrier mode) and `sil` (buzzer silenced, 0 or 1) when the node sends them |
 | `GET /api/history?dev=&range=1h\|6h\|24h\|7d` | Oldest first. 1 h is raw readings with `state`; 6 h, 24 h and 7 d are 1, 5 and 30 minute buckets with `state_i` (0 to 2) |
 | `GET /api/events?dev=&limit=` | Newest first, limit 1 to 200 |
 | `GET /api/stream` | Server-Sent Events `telemetry`, `event`, `status` for every node |
 | `POST /api/cmd` | `{dev, cmd, ...}`: 202 sent, 400 invalid, 503 when the broker is down |
 | `GET /healthz` | `{mongo, mqtt}`; 200 only when both are up |
+
+The node reports its own barrier mode and silence flag in every telemetry message (`bm`: `auto`, `open` or `close`; `sil`: 0 or 1), and its thresholds in its status message, so the page shows the node's real settings after a reload and in every tab. Both are optional: readings without them are accepted.
 
 Commands: `silence`, `test_alarm`, `barrier` (`mode` = `auto`, `open`, `close`), `set_thresholds` (`watch_pct`, `danger_pct`, `watch_rise`, `danger_rise`). The page changes a control only after the node's `cmd_ack`, and reports "no reply" after 10 s.
 
@@ -131,7 +133,7 @@ Commands: `silence`, `test_alarm`, `barrier` (`mode` = `auto`, `open`, `close`),
 | --- | --- | --- |
 | `drainwatch/<dev>/telemetry` | node to cloud | no |
 | `drainwatch/<dev>/event` (state change, `cmd_ack`) | node to cloud | no |
-| `drainwatch/<dev>/status` (`{"online": true}`, last will `false`) | node to cloud | yes |
+| `drainwatch/<dev>/status` (`{"online": true, "thr": {watch_pct, danger_pct, watch_rise, danger_rise}}`, last will `{"online": false}`) | node to cloud | yes |
 | `drainwatch/<dev>/cmd` | dashboard to node | no (QoS 1) |
 
 Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `ts` before 2020 or more than 5 minutes ahead is stored with server time. Readings are deleted after 30 days.
@@ -139,7 +141,7 @@ Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `
 ## Tests
 
 ```
-python -m pytest -q tests          # 51 tests
+python -m pytest -q tests          # 71 tests
 python tests/e2e_pipeline.py       # ingest + 3 fake nodes on a Python test broker; prints ALL PASS
 python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
 ```
@@ -158,9 +160,9 @@ docker exec dw-mosquitto mosquitto_pub -h 127.0.0.1 -r -n -t drainwatch/<dev>/st
 
 ## Known limitations
 
-- The node does not report its barrier mode, so the page shows "Auto" after a reload and other tabs do not follow a change. Needs a decision with the firmware side.
+- A state change that happens while the node is offline is not sent afterwards: it is missing from the event log. The charts are still right, because every buffered reading carries its state.
 - The simulator's `--offline-at` pauses publishing but stays connected, so no offline status is sent; only `--crash-at` or killing the process shows the node offline.
 - A hard-killed node shows offline within seconds on one machine, but a silent network drop takes about 1.5 times the node's keepalive (about 51 s measured with a 30 s keepalive).
-- The node does not report its thresholds, so after a reload the Thresholds form shows the firmware defaults (50%, 80%, 0.0083 and 0.5 cm/s), not values saved earlier with `set_thresholds`.
+- Thresholds saved with `set_thresholds` live in the node's flash and survive uploading new firmware. The page shows them once the node has connected (it reports them in its status message); until then, and with older firmware, the form shows the defaults (50%, 80%, 0.0083 and 0.5 cm/s).
 - Retained status messages survive on the broker. Old test devices can reappear after an ingest restart until their retained message is cleared (last command above).
 - `gunicorn -w 1` is verified only by reasoning and by the Flask dev server so far; it gets tested on the Linux VM in Phase 4.

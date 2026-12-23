@@ -10,6 +10,16 @@ import paho.mqtt.client as mqtt
 
 log = logging.getLogger("bus")
 MIN_TS = 1_577_836_800
+THR_KEYS = ("watch_pct", "danger_pct", "watch_rise", "danger_rise")
+
+
+def clean_thr(thr):
+    """The node's thresholds from its status message, or None if any value is missing or not a number.
+    Same rule as clean_thr in cloud/ingest/logic.py (the dashboard cannot import it)."""
+    ok = isinstance(thr, dict) and all(
+        isinstance(thr.get(k), (int, float)) and not isinstance(thr.get(k), bool) and 0 <= thr[k] <= 1000
+        for k in THR_KEYS)
+    return {k: thr[k] for k in THR_KEYS} if ok else None
 
 
 class Bus:
@@ -48,7 +58,8 @@ class Bus:
             if not isinstance(ts, (int, float)) or ts < MIN_TS:
                 data["ts"] = int(time.time())
         else:
-            data = {"dev": parts[1], "online": bool(data.get("online"))}
+            thr = clean_thr(data.get("thr"))
+            data = {"dev": parts[1], "online": bool(data.get("online")), **({"thr": thr} if thr else {})}
         self.broadcast(parts[2], data)
 
     def broadcast(self, kind, data):

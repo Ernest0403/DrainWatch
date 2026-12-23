@@ -10,6 +10,7 @@ THR_KEYS = ("watch_pct", "danger_pct", "watch_rise", "danger_rise")
 # field: (low, high). Optional fields may be null (a failed DHT22 sends null).
 REQUIRED = {"lvl_cm": (0, 500), "lvl_pct": (-10, 150), "rise": (-50, 50)}
 OPTIONAL = {"soil": (0, 100), "temp": (-20, 80), "rh": (0, 100), "rain_raw": (0, 65535), "rssi": (-120, 0)}
+BARRIER_MODES = ("auto", "open", "close")   # `bm`: barrier mode the node is in; `sil`: 1 while its buzzer is silenced
 log = logging.getLogger("ingest")
 
 
@@ -47,6 +48,16 @@ def clean_reading(dev, data, now):
         if v is not None and not _num(v, lo, hi):
             return None
         doc[k] = v
+    # newer firmware reports its own barrier mode and silence flag; older firmware and the old rows have neither
+    bm, sil = data.get("bm"), data.get("sil")
+    if bm is not None:
+        if bm not in BARRIER_MODES:
+            return None
+        doc["bm"] = bm
+    if sil is not None:
+        if sil not in (0, 1):
+            return None
+        doc["sil"] = int(sil)
     return doc
 
 

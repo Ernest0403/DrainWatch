@@ -70,11 +70,13 @@ struct Config {
 };
 
 struct Reading {
-  uint32_t ts;
+  uint32_t ts;      // Unix seconds, or 0 if the clock was not synced when the reading was taken
   uint32_t seq;
+  uint32_t ms;      // millis() when taken: lets a reading buffered before NTP sync get its real time later
   float    lvlCm, lvlPct, rise, temp, rh;
   uint16_t rainRaw;
   uint8_t  rain, soil, state, buf;
+  uint8_t  bm, sil; // barrier mode (BarrierMode) and buzzer-silenced flag, as the node was at that moment
 };
 
 static Config      cfg;
@@ -82,6 +84,7 @@ static bool        buzzerSilenced = false;
 static uint32_t    testAlarmUntil = 0;
 static BarrierMode barrierMode    = BARRIER_AUTO;
 static const char* STATE_NAMES[3] = { "NORMAL", "WATCH", "DANGER" };
+static const char* BARRIER_NAMES[3] = { "auto", "open", "close" };
 
 // ---- Hardware Objects ----
 static DHT dht(DHT_PIN, DHT_TYPE);
@@ -108,7 +111,7 @@ static char eventTopic[64];
 static char statusTopic[64];
 static char cmdTopic[64];
 
-static const size_t BUF_CAP    = 4000; // ~112 KB in PSRAM
+static const size_t BUF_CAP    = 4000; // 4000 x sizeof(Reading) = about 160 KB in PSRAM
 static Reading*     ring       = nullptr;
 static size_t       ringHead   = 0, ringCount = 0;
 static uint32_t     bootId     = 0, seqNo = 0;
@@ -118,7 +121,7 @@ static uint32_t     lastWifiTry = 0;
 // ---- Main Loop State ----
 static State    curState    = NORMAL;
 static float    lastLvlCm   = NAN, lastLvlPct = 0.0f, lastRise = 0.0f;
-static float    lastTemp    = 0.0f, lastRh = 0.0f;
+static float    lastTemp    = NAN, lastRh = NAN;   // NaN until the first good DHT11 read; sent as null
 static uint8_t  lastRain    = 0, lastSoil = 0;
 static uint16_t lastRainRaw = 4095;
 
@@ -200,10 +203,17 @@ uint8_t readSoilPct() {
 }
 
 void readDht(float &tempC, float &rhPct) {
+  static uint8_t fails = 0;
   float t = dht.readTemperature();
   float h = dht.readHumidity();
-  if (!isnan(t)) tempC = t;
-  if (!isnan(h)) rhPct = h;
+  if (isnan(t) || isnan(h)) {
+    if (fails < 255) fails++;
+    if (fails >= 3) { tempC = NAN; rhPct = NAN; } // 3 failed reads in a row (15 s): sensor missing, show no value
+    return;                                       // a single failed read keeps the last good value
+  }
+  fails = 0;
+  tempC = t;
+  rhPct = h;
 }
 
 // ============================================================
@@ -371,6 +381,22 @@ void watchdogInit() {
   esp_task_wdt_add(NULL);
 }
 
+// Retained status: online plus the thresholds in force, so the dashboard shows the node's real values
+// (they are saved in flash and survive a firmware upload). The last will stays {"online":false}.
+static void publishStatus() {
+  JsonDocument doc;
+  doc["online"] = true;
+  JsonObject thr = doc["thr"].to<JsonObject>();
+  thr["watch_pct"]   = roundf(cfg.watchPct * 10.0f) / 10.0f;
+  thr["danger_pct"]  = roundf(cfg.dangerPct * 10.0f) / 10.0f;
+  thr["watch_rise"]  = roundf(cfg.watchRise * 10000.0f) / 10000.0f;
+  thr["danger_rise"] = roundf(cfg.dangerRise * 10000.0f) / 10000.0f;
+
+  char out[200];
+  size_t n = serializeJson(doc, out, sizeof out);
+  mqtt.publish(statusTopic, (const uint8_t*) out, n, true);
+}
+
 static void sendAck(const char* cmd, bool ok, const char* detail) {
   JsonDocument doc;
   doc["dev"]  = DEVICE_ID;
@@ -423,6 +449,7 @@ static void onCommand(char* topic, byte* payload, unsigned int len) {
     cfg.dangerRise   = dr;
     saveConfig();
     sendAck(cmd, true, nullptr);
+    publishStatus();
   } else {
     sendAck(cmd, false, "unknown command");
   }
@@ -438,7 +465,7 @@ static bool mqttConnect() {
   if (!mqtt.connect(DEVICE_ID, statusTopic, 1, true, "{\"online\":false}")) {
     return false;
   }
-  mqtt.publish(statusTopic, "{\"online\":true}", true);
+  publishStatus();
   mqtt.subscribe(cmdTopic, 1);
   Serial.println("MQTT connected");
   return true;
@@ -479,7 +506,12 @@ static bool publishReading(const Reading& r) {
   doc["site"]     = SITE_ID;
   doc["boot"]     = bootId;
   doc["seq"]      = r.seq;
-  doc["ts"]       = r.ts;
+  uint32_t ts = r.ts;
+  if (ts == 0) {                                    // taken before the clock synced: date it from how long ago it was
+    time_t epoch = time(nullptr);
+    if (epoch > 1700000000) ts = (uint32_t)epoch - (millis() - r.ms) / 1000UL;
+  }
+  doc["ts"]       = ts;
   doc["lvl_cm"]   = roundf(r.lvlCm * 100.0f) / 100.0f;
   doc["lvl_pct"]  = roundf(r.lvlPct * 10.0f) / 10.0f;
   doc["rise"]     = roundf(r.rise * 10000.0f) / 10000.0f;
@@ -491,6 +523,8 @@ static bool publishReading(const Reading& r) {
   doc["state"]    = STATE_NAMES[r.state];
   doc["rssi"]     = WiFi.RSSI();
   doc["buf"]      = r.buf;
+  doc["bm"]       = BARRIER_NAMES[r.bm];
+  doc["sil"]      = r.sil;
 
   char out[384];
   size_t n = serializeJson(doc, out, sizeof out);
@@ -596,6 +630,7 @@ void loop() {
       Reading r = {
         .ts      = (epoch > 1700000000) ? (uint32_t)epoch : 0,
         .seq     = 0,
+        .ms      = now,
         .lvlCm   = lastLvlCm,
         .lvlPct  = lastLvlPct,
         .rise    = lastRise,
@@ -605,7 +640,9 @@ void loop() {
         .rain    = lastRain,
         .soil    = lastSoil,
         .state   = (uint8_t)curState,
-        .buf     = 0
+        .buf     = 0,
+        .bm      = (uint8_t)barrierMode,
+        .sil     = (uint8_t)(buzzerSilenced ? 1 : 0)
       };
       sendOrBuffer(r);
       Serial.printf(
