@@ -13,7 +13,8 @@ STATES = ("NORMAL", "WATCH", "DANGER")
 # same defaults as struct Config in DrainWatch.ino; rise thresholds are in cm/s
 DEFAULT_THR = {"watch_pct": 50.0, "danger_pct": 80.0, "watch_rise": 0.0083, "danger_rise": 0.5}
 DEPTH_CM = 4.0
-SOIL_SAT, HOLD_S, RISE_WIN_S = 80, 2, 3       # downgrade hold and rise window, as in the firmware
+SOIL_SAT, HOLD_S = 80, 2                      # wet-soil limit and downgrade hold, as in the firmware
+RISE_WIN_S, FAST_WIN_S = 10, 3                # rise windows: reported rise and Watch; sudden Danger rise
 
 
 def evaluate(lvl_pct, rise, rain, soil, thr):
@@ -51,7 +52,8 @@ class Node:
         """Advance the node to wall time `now`. Return (telemetry, state-change event or None)."""
         sim_t = (now - self.t0) * self.speed
         lp = self.lvl(sim_t)
-        rise = (lp - self.lvl(sim_t - RISE_WIN_S)) / 100 * DEPTH_CM / RISE_WIN_S   # cm/s over the last 3 sim seconds
+        slow, fast = ((lp - self.lvl(sim_t - w)) / 100 * DEPTH_CM / w for w in (RISE_WIN_S, FAST_WIN_S))  # cm/s
+        rise = fast if fast >= self.thr["danger_rise"] else slow
         ph = self.phase(sim_t)
         rain = 2 if 0.15 < ph < 0.6 else 1 if 0.1 < ph <= 0.15 or 0.6 <= ph < 0.7 else 0
         soil = round(60 + 35 * ph)

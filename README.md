@@ -111,7 +111,7 @@ python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
 
 ## API
 
-All timestamps are Unix seconds. `rise` (readings, events, history) and the `watch_rise` and `danger_rise` thresholds are in cm/s, as the firmware sends them.
+All timestamps are Unix seconds. `rise` (readings, events, history) and the `watch_rise` and `danger_rise` thresholds are in cm/s, as the firmware sends them. `rise` is the slope over the last 10 s, except when the last 3 s already rise at `danger_rise` or faster: then it is the 3 s slope, so a sudden surge still triggers Danger.
 
 | Route | Returns |
 | --- | --- |
@@ -141,7 +141,7 @@ Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `
 ## Tests
 
 ```
-python -m pytest -q tests          # 71 tests
+python -m pytest -q tests          # 72 tests
 python tests/e2e_pipeline.py       # ingest + 3 fake nodes on a Python test broker; prints ALL PASS
 python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
 ```
