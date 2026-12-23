@@ -69,3 +69,10 @@ def test_sudden_rise_uses_the_short_window():
     assert n.reading(n.t0 + 101)[0]["rise"] > 0.5      # 3 s window catches it
     assert n.reading(n.t0 + 105)[0]["rise"] == 0.16    # then the 10 s window
     assert n.reading(n.t0 + 111)[0]["rise"] == 0
+
+
+def test_blocked_drain_stays_at_60_percent_after_the_storm():
+    n, ok = s.Node("d", blocked=True), s.Node("d")
+    late = 0.95 * 20 * 60                              # near the end of the 20 min storm: rain is over
+    assert n.reading(n.t0 + late)[0]["lvl_pct"] == 60 and n.reading(n.t0 + late)[0]["rain"] == 0
+    assert ok.reading(ok.t0 + late)[0]["lvl_pct"] < 25

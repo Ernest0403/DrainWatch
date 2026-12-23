@@ -133,3 +133,75 @@ def test_same_second_reading_replaces_latest(db):
     logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=1, ts=TS, state="NORMAL"), NOW))
     logic.record_reading(db, logic.clean_reading("dw-sim-01", good(seq=2, ts=TS, state="WATCH"), NOW))
     assert db.devices.find_one({"_id": "dw-sim-01"})["latest"]["seq"] == 2
+
+
+# --- possible blockage: feed(level %, rain, seconds) sends one reading a second and returns the events ---
+
+@pytest.fixture
+def drain(db):
+    clock = {"t": TS - 5000, "seq": 0}
+
+    def feed(lvl, rain, secs, buf=0, skip=0):
+        out = []
+        clock["t"] += skip
+        for _ in range(secs):
+            clock["t"] += 1; clock["seq"] += 1
+            doc = logic.clean_reading("dw-sim-01", good(seq=clock["seq"], ts=clock["t"], lvl_pct=lvl, rain=rain, buf=buf), NOW)
+            assert logic.record_reading(db, doc)
+            ev = logic.check_blockage(db, doc, 30)
+            if ev: out.append(ev)
+        return out
+
+    feed.blocked = lambda: db.devices.find_one({"_id": "dw-sim-01"})["drain"]["blocked"]
+    return feed
+
+
+def test_blockage_when_water_stays_after_rain(drain):
+    assert drain(42, 1, 40) == []                                # raining: no conclusion
+    assert drain(42, 0, 30) == [] and not drain.blocked()
+    (ev,) = drain(42, 0, 30)                                     # one event, not one per reading
+    assert ev["type"] == "blockage" and ev["on"] is True and ev["lvl_pct"] == 42 and drain.blocked()
+
+
+def test_no_blockage_without_rain_or_when_nearly_empty(drain):
+    assert drain(60, 0, 100) == []                               # high but it never rained
+    assert drain(20, 1, 10) + drain(20, 0, 100) == []            # rained but too little water
+
+
+def test_no_blockage_while_the_drain_empties(drain):
+    drain(70, 2, 10)
+    assert [e for lvl in range(70, 20, -5) for e in drain(lvl, 0, 25)] == []
+
+
+def test_blockage_clears_when_the_water_falls(drain):
+    drain(60, 1, 5); drain(60, 0, 40)
+    assert drain.blocked()
+    (ev,) = drain(54, 0, 1)
+    assert ev["on"] is False and not drain.blocked()
+    assert [e["on"] for e in drain(54, 0, 40)] == [True]         # stuck again at the lower level
+    assert [e["on"] for e in drain(10, 0, 1)] == [False]
+
+
+def test_new_rain_restarts_the_wait_and_keeps_an_existing_warning(drain):
+    drain(42, 1, 5); drain(42, 0, 20); drain(42, 1, 1)
+    assert drain(42, 0, 20) == []
+    drain(42, 0, 20)
+    assert drain.blocked()
+    assert drain(45, 1, 50) == [] and drain.blocked()
+
+
+def test_sensor_noise_does_not_hide_a_blockage(drain):
+    drain(42, 1, 5)
+    evs = [e for i in range(40) for e in drain(42 + (i % 3) - 1, 0, 1)]
+    assert [e["on"] for e in evs] == [True]
+
+
+def test_gap_and_replayed_readings_do_not_count_as_waiting(drain):
+    drain(42, 1, 5); drain(42, 0, 10)
+    assert drain(42, 0, 60, buf=1) == []                         # replayed after an outage
+    assert drain(42, 0, 20, skip=100) == []                      # the wait starts again after the gap
+
+
+def test_blockage_event_is_stored(db):
+    logic.handle_event(db, "dw-sim-01", {"type": "blockage", "on": True, "lvl_pct": 42, "rise": 0, "ts": TS}, NOW)
+    assert db.events.find_one({"type": "blockage"})["on"] is True

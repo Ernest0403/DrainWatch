@@ -35,15 +35,16 @@ def valid_thr(c):
 
 
 class Node:
-    def __init__(self, dev, site="Sim drain", period_min=20.0, speed=1.0, ts0=False):
+    def __init__(self, dev, site="Sim drain", period_min=20.0, speed=1.0, ts0=False, blocked=False):
         self.dev, self.site, self.period, self.speed, self.ts0 = dev, site, period_min * 60, speed, ts0
         self.boot, self.seq = random.randrange(1, 2**31), 0      # new boot ID per start, seq from 0
         self.thr, self.state, self.clear_since = dict(DEFAULT_THR), 0, None
         self.barrier, self.silenced, self.test_until = "auto", False, 0.0
-        self.t0 = time.time()
+        self.t0, self.blocked = time.time(), blocked
 
     def lvl(self, sim_t):                      # storm curve: 20% rising to 95% and back, repeating
-        return 20 + 75 * math.sin(math.pi * ((sim_t % self.period) / self.period)) ** 2
+        lp = 20 + 75 * math.sin(math.pi * self.phase(sim_t)) ** 2
+        return max(lp, 60) if self.blocked and self.phase(sim_t) >= 0.5 else lp   # blocked: stuck at 60% until the next storm
 
     def phase(self, sim_t):
         return (sim_t % self.period) / self.period
@@ -105,7 +106,7 @@ class Node:
 
 
 def run(a):
-    node = Node(a.dev, period_min=a.period, speed=a.speed, ts0=a.ts0)
+    node = Node(a.dev, period_min=a.period, speed=a.speed, ts0=a.ts0, blocked=a.blocked)
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=a.dev)
     client.will_set(f"drainwatch/{a.dev}/status", json.dumps({"online": False}), qos=1, retain=True)
 
@@ -169,5 +170,6 @@ if __name__ == "__main__":
     p.add_argument("--offline-for", type=float, default=60, help="how long the drop lasts, seconds")
     p.add_argument("--dup-rate", type=float, default=0, help="chance of sending a reading twice, 0 to 1")
     p.add_argument("--ts0", action="store_true", help="send ts = 0, like a node whose clock is not synced")
+    p.add_argument("--blocked", action="store_true", help="the water stops falling at 60%% after each storm, like a blocked drain")
     p.add_argument("--crash-at", type=float, default=0, help="seconds after start to die without DISCONNECT")
     run(p.parse_args())

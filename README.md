@@ -1,6 +1,6 @@
 # DrainWatch
 
-CPC357 group project (SDG 11). A flash-flood early-warning node for monsoon drains. An ESP32-S3 node measures water level, rise rate, rain, soil saturation, temperature and humidity, and publishes JSON over MQTT. The cloud side stores the readings and serves a live dashboard.
+CPC357 group project (SDG 11). A flash-flood early-warning node for monsoon drains. An ESP32-S3 node measures water level, rise rate, rain, soil saturation, temperature and humidity, and publishes JSON over MQTT. The cloud side stores the readings, serves a live dashboard, estimates the time until the Danger level and warns of a possible blocked drain.
 
 ```
 node (ESP32-S3 or simulator)
@@ -99,6 +99,7 @@ python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
 | `--offline-at 20 --offline-for 15` | Pause publishing for 15 s, then replay the gap with `buf: 1` (drawn as hollow points) |
 | `--dup-rate 0.3` | Publish 30% of readings twice; ingest must drop the copies |
 | `--ts0` | Send `ts = 0`, like a node whose clock has not synced; ingest substitutes server time |
+| `--blocked` | The water stops falling at 60% after each storm; ingest reports a possible blockage once `BLOCK_AFTER_S` has passed |
 | `--crash-at 10` | Die without a clean disconnect; the broker's last will marks the node offline |
 
 ## Environment variables
@@ -107,6 +108,7 @@ python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
 | --- | --- | --- |
 | `MQTT_HOST`, `MQTT_PORT` | `127.0.0.1`, `1883` | ingest, dashboard |
 | `MONGO_URI` | `mongodb://127.0.0.1:27017/` | ingest, dashboard |
+| `BLOCK_AFTER_S` | `600` (the systemd unit sets `30` for the 4 cm model) | ingest: seconds without rain before a possible blockage |
 | `DW_DEV`, `DW_SITE`, `DW_DEPTH_CM` | `dw-node-01`, `DrainWatch`, `4` | dashboard page defaults |
 
 ## API
@@ -116,7 +118,7 @@ All timestamps are Unix seconds. `rise` (readings, events, history) and the `wat
 | Route | Returns |
 | --- | --- |
 | `GET /` | The page, with `window.DW_CONFIG = {live, dev, site, depthCm}`; `?dev=` selects the node |
-| `GET /api/devices` | `[{dev, site, online, last_seen, state, latest}]`, plus `thresholds` when the node reported them. `latest` includes `bm` (barrier mode) and `sil` (buzzer silenced, 0 or 1) when the node sends them |
+| `GET /api/devices` | `[{dev, site, online, last_seen, state, blocked, latest}]`, plus `thresholds` when the node reported them. `latest` includes `bm` (barrier mode) and `sil` (buzzer silenced, 0 or 1) when the node sends them |
 | `GET /api/history?dev=&range=1h\|6h\|24h\|7d` | Oldest first. 1 h is raw readings with `state`; 6 h, 24 h and 7 d are 1, 5 and 30 minute buckets with `state_i` (0 to 2) |
 | `GET /api/events?dev=&limit=` | Newest first, limit 1 to 200 |
 | `GET /api/stream` | Server-Sent Events `telemetry`, `event`, `status` for every node |
@@ -127,12 +129,19 @@ The node reports its own barrier mode and silence flag in every telemetry messag
 
 Commands: `silence`, `test_alarm`, `barrier` (`mode` = `auto`, `open`, `close`), `set_thresholds` (`watch_pct`, `danger_pct`, `watch_rise`, `danger_rise`). The page changes a control only after the node's `cmd_ack`, and reports "no reply" after 10 s.
 
+## Prediction and diagnosis
+
+Both are rules on the cloud side. They never change the node's state, alarm or barrier.
+
+- **Time to Danger level** (page): remaining depth divided by the rise rate. Shown only in Watch and only when the rise is at least 0.03 cm/s, above the sensor noise of about 0.013 cm/s. It assumes the rise stays steady, and it lags a change in the pour or the rain because the rise is a 10 s slope.
+- **Possible blockage** (ingest): after rain, the rain sensor has been dry for `BLOCK_AFTER_S`, the level is at least 25% and has not fallen by 5% of the depth. The warning clears when the level falls by 5% or below 25%. Replayed readings are ignored, and a gap of more than 60 s restarts the wait. Progress is kept in the `devices` row (`drain`), so it survives a restart. Ingest publishes `{"type": "blockage", "on": true|false, ...}` on the node's `event` topic, which puts it in the event log and on the page.
+
 ## MQTT topics
 
 | Topic | Direction | Retained |
 | --- | --- | --- |
 | `drainwatch/<dev>/telemetry` | node to cloud | no |
-| `drainwatch/<dev>/event` (state change, `cmd_ack`) | node to cloud | no |
+| `drainwatch/<dev>/event` (state change, `cmd_ack`; `blockage` from ingest) | node to cloud | no |
 | `drainwatch/<dev>/status` (`{"online": true, "thr": {watch_pct, danger_pct, watch_rise, danger_rise}}`, last will `{"online": false}`) | node to cloud | yes |
 | `drainwatch/<dev>/cmd` | dashboard to node | no (QoS 1) |
 
@@ -141,8 +150,8 @@ Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `
 ## Tests
 
 ```
-python -m pytest -q tests          # 72 tests
-python tests/e2e_pipeline.py       # ingest + 3 fake nodes on a Python test broker; prints ALL PASS
+python -m pytest -q tests          # 82 tests
+python tests/e2e_pipeline.py       # ingest + fake nodes on a Python test broker; prints ALL PASS
 python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
 ```
 
@@ -160,6 +169,7 @@ docker exec dw-mosquitto mosquitto_pub -h 127.0.0.1 -r -n -t drainwatch/<dev>/st
 
 ## Known limitations
 
+- A possible blockage is a hint, not proof: standing water, a high tide or a rain sensor that dries slowly can cause a false or late warning.
 - A state change that happens while the node is offline is not sent afterwards: it is missing from the event log. The charts are still right, because every buffered reading carries its state.
 - The simulator's `--offline-at` pauses publishing but stays connected, so no offline status is sent; only `--crash-at` or killing the process shows the node offline.
 - A hard-killed node shows offline within seconds on one machine, but a silent network drop takes about 1.5 times the node's keepalive (about 51 s measured with a 30 s keepalive).
