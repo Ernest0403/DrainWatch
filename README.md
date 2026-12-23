@@ -134,7 +134,7 @@ Commands: `silence`, `test_alarm`, `barrier` (`mode` = `auto`, `open`, `close`),
 Both are rules on the cloud side. They never change the node's state, alarm or barrier.
 
 - **Time to Danger level** (page): remaining depth divided by the rise rate. Shown only in Watch and only when the rise is at least 0.03 cm/s, above the sensor noise of about 0.013 cm/s. It assumes the rise stays steady, and it lags a change in the pour or the rain because the rise is a 10 s slope.
-- **Possible blockage** (ingest): after rain, the rain sensor has been dry for `BLOCK_AFTER_S`, the level is at least 25% and has not fallen by 5% of the depth. The warning clears when the level falls by 5% or below 25%. Replayed readings are ignored, and a gap of more than 60 s restarts the wait. Progress is kept in the `devices` row (`drain`), so it survives a restart. Ingest publishes `{"type": "blockage", "on": true|false, ...}` on the node's `event` topic, which puts it in the event log and on the page.
+- **Possible blockage** (ingest): after rain, the rain sensor has been dry for `BLOCK_AFTER_S`, the level is at least 25% and has not fallen by 5% of the depth. The level used here is the median of the last 15 readings, because the sensor sometimes jumps for a reading or two; a real fall is therefore noticed about 8 s late, and the dry time is counted to match, so the warning appears about `BLOCK_AFTER_S` + 7 s after the rain stops. The warning clears when the level falls by 5% or below 25%. Replayed readings are ignored, and a gap of more than 60 s restarts the wait. Progress is kept in the `devices` row (`drain`), so it survives a restart. Ingest publishes `{"type": "blockage", "on": true|false, ...}` on the node's `event` topic, which puts it in the event log and on the page.
 
 ## MQTT topics
 
@@ -150,7 +150,7 @@ Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `
 ## Tests
 
 ```
-python -m pytest -q tests          # 82 tests
+python -m pytest -q tests          # 83 tests
 python tests/e2e_pipeline.py       # ingest + fake nodes on a Python test broker; prints ALL PASS
 python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
 ```
