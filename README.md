@@ -111,7 +111,7 @@ python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
 
 ## API
 
-All timestamps are Unix seconds.
+All timestamps are Unix seconds. `rise` (readings, events, history) and the `watch_rise` and `danger_rise` thresholds are in cm/s, as the firmware sends them.
 
 | Route | Returns |
 | --- | --- |
@@ -139,7 +139,7 @@ Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `
 ## Tests
 
 ```
-python -m pytest -q tests          # 50 tests
+python -m pytest -q tests          # 51 tests
 python tests/e2e_pipeline.py       # ingest + 3 fake nodes on a Python test broker; prints ALL PASS
 python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
 ```
@@ -161,5 +161,6 @@ docker exec dw-mosquitto mosquitto_pub -h 127.0.0.1 -r -n -t drainwatch/<dev>/st
 - The node does not report its barrier mode, so the page shows "Auto" after a reload and other tabs do not follow a change. Needs a decision with the firmware side.
 - The simulator's `--offline-at` pauses publishing but stays connected, so no offline status is sent; only `--crash-at` or killing the process shows the node offline.
 - A hard-killed node shows offline within seconds on one machine, but a silent network drop takes about 1.5 times the node's keepalive (about 51 s measured with a 30 s keepalive).
+- The node does not report its thresholds, so after a reload the Thresholds form shows the firmware defaults (50%, 80%, 0.0083 and 0.5 cm/s), not values saved earlier with `set_thresholds`.
 - Retained status messages survive on the broker. Old test devices can reappear after an ingest restart until their retained message is cleared (last command above).
 - `gunicorn -w 1` is verified only by reasoning and by the Flask dev server so far; it gets tested on the Linux VM in Phase 4.

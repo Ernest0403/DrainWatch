@@ -1,14 +1,22 @@
 import simulator as s
 
 
-def test_rules_match_the_agreed_table():
-    thr = s.DEFAULT_THR
-    assert s.evaluate(30, 1.2, 1, 50, thr) == 1      # raining and rising: Watch
-    assert s.evaluate(30, 1.2, 0, 50, thr) == 0      # same, dry: Normal
-    assert s.evaluate(20, 3.5, 0, 50, thr) == 2      # fast rise needs no rain
-    assert s.evaluate(30, 0.6, 1, 85, thr) == 1      # wet soil halves the Watch rise
-    assert s.evaluate(20, 0.6, 0, 85, thr) == 0      # ...but does not replace rain
+def test_rules_match_the_firmware():
+    thr = s.DEFAULT_THR                               # rise in cm/s: Watch 0.0083 (0.0042 wet soil), Danger 0.5
+    assert s.evaluate(30, 0.01, 1, 50, thr) == 1      # raining and rising: Watch
+    assert s.evaluate(30, 0.01, 0, 50, thr) == 0      # same, dry: Normal
+    assert s.evaluate(20, 0.6, 0, 50, thr) == 2       # fast rise needs no rain
+    assert s.evaluate(30, 0.005, 1, 50, thr) == 0     # below the Watch rise with dry soil
+    assert s.evaluate(30, 0.005, 1, 85, thr) == 1     # wet soil halves the Watch rise
+    assert s.evaluate(20, 0.005, 0, 85, thr) == 0     # ...but does not replace rain
     assert s.evaluate(50, 0, 0, 0, thr) == 1 and s.evaluate(80, 0, 0, 0, thr) == 2
+
+
+def test_rise_is_in_cm_per_second():
+    n = s.Node("dw-sim-01")                           # default 20 min storm, real time
+    rises = [n.reading(n.t0 + i)[0]["rise"] for i in range(0, 20 * 60, 5)]
+    assert max(rises) > 0.005 and min(rises) < -0.005  # the storm rises and falls...
+    assert max(abs(r) for r in rises) < 0.01           # ...at drain speeds in cm/s, not cm/min
 
 
 def test_node_walks_through_the_states_and_seq_counts_up():
@@ -27,7 +35,7 @@ def test_ts0_mode_and_commands():
     assert n.reading(n.t0)[0]["ts"] == 0
     assert n.command({"cmd": "barrier", "mode": "close"})["ok"] and n.barrier == "close"
     assert not n.command({"cmd": "barrier", "mode": "sideways"})["ok"]
-    assert n.command({"cmd": "set_thresholds", "watch_pct": 40, "danger_pct": 70, "watch_rise": 1, "danger_rise": 2})["ok"]
+    assert n.command({"cmd": "set_thresholds", "watch_pct": 40, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.5})["ok"]
     assert n.thr["watch_pct"] == 40.0
-    assert not n.command({"cmd": "set_thresholds", "watch_pct": 90, "danger_pct": 70, "watch_rise": 1, "danger_rise": 2})["ok"]
+    assert not n.command({"cmd": "set_thresholds", "watch_pct": 90, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.5})["ok"]
     assert not n.command({"cmd": "explode"})["ok"]
