@@ -155,8 +155,8 @@ def test_history_24h_uses_5_minute_buckets(env):
 
 def test_devices_reports_a_possible_blockage(env):
     d, _, c = env
-    for i, rain in enumerate([1, 0, 0]):
-        doc = logic.clean_reading("dw-sim-01", reading(i + 1, lvl=42, rain=rain, ago=60 - i * 20), NOW)
+    for i in range(40):                                  # one reading a second: 5 with rain, then dry
+        doc = logic.clean_reading("dw-sim-01", reading(i + 1, lvl=42, rain=1 if i < 5 else 0, ago=40 - i), NOW)
         logic.record_reading(d, doc)
         if i == 0: assert c.get("/api/devices").get_json()[0]["blocked"] is False
         logic.check_blockage(d, doc, 15)
