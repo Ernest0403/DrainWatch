@@ -11,6 +11,10 @@ THR_KEYS = ("watch_pct", "danger_pct", "watch_rise", "danger_rise")
 REQUIRED = {"lvl_cm": (0, 500), "lvl_pct": (-10, 150), "rise": (-50, 50)}
 OPTIONAL = {"soil": (0, 100), "temp": (-20, 80), "rh": (0, 100), "rain_raw": (0, 65535), "rssi": (-120, 0)}
 BARRIER_MODES = ("auto", "open", "close")   # `bm`: barrier mode the node is in; `sil`: 1 while its buzzer is silenced
+# possible blockage: the rain has stopped but the water is not going down (levels in % of drain depth)
+BLOCK_MIN_PCT = 25                # below this the drain counts as empty enough
+BLOCK_DROP_PCT = 5                # a fall of this much means it is draining
+BLOCK_GAP_S = 60                  # after a gap in the readings the wait starts again: it may have rained in between
 log = logging.getLogger("ingest")
 
 
@@ -78,12 +82,45 @@ def record_reading(db, doc):
     return True
 
 
+def check_blockage(db, doc, after_s):
+    """Track one live reading. Return a blockage event when the warning turns on or off, else None.
+    On: `after_s` seconds without rain, following rain, in which the water did not fall by BLOCK_DROP_PCT.
+    Off: the water has fallen by that much, or is below BLOCK_MIN_PCT. The progress is kept in the device
+    row (`drain`), so a restart of ingest does not lose it. It never changes the node's own state."""
+    if doc["buf"]:                                    # a replayed reading says nothing about the drain now
+        return None
+    row = db.devices.find_one({"_id": doc["dev"]}, {"drain": 1}) or {}
+    d = row.get("drain") or {}
+    t, lvl, seen, was = doc["ts"].timestamp(), doc["lvl_pct"], d.get("seen"), d.get("blocked", False)
+    if seen is not None and t < seen:
+        return None
+    rained, since, ref, blocked = d.get("rained", False), d.get("since"), d.get("ref"), was
+    if lvl < BLOCK_MIN_PCT:
+        rained, since, ref, blocked = False, None, None, False
+    else:
+        ref = lvl if ref is None else max(ref, lvl)   # highest level since the last clear fall
+        if ref - lvl >= BLOCK_DROP_PCT:
+            since, ref, blocked = None, lvl, False
+        elif seen is not None and t - seen > BLOCK_GAP_S:
+            since, ref = None, lvl
+        if doc["rain"] > 0:
+            rained, since = True, None                # water is still coming in: no conclusion yet
+        elif rained:
+            since = t if since is None else since
+            blocked = blocked or t - since >= after_s
+    db.devices.update_one({"_id": doc["dev"]}, {"$set": {"drain": {
+        "seen": t, "rained": rained, "since": since, "ref": ref, "blocked": blocked}}})
+    if blocked == was:
+        return None
+    return {"type": "blockage", "on": blocked, "ts": int(t), "lvl_pct": lvl, "rise": doc["rise"]}
+
+
 def handle_event(db, dev, data, now):
-    """Store a state change or a command acknowledgement. Anything else is ignored."""
-    if not isinstance(data, dict) or data.get("type") not in ("state", "cmd_ack"):
+    """Store a state change, a command acknowledgement or a blockage event. Anything else is ignored."""
+    if not isinstance(data, dict) or data.get("type") not in ("state", "cmd_ack", "blockage"):
         return
     ev = {"dev": dev, "ts": to_ts(data.get("ts"), now), "type": data["type"]}
-    for k in ("from", "to", "lvl_pct", "rise", "cmd", "ok", "detail"):
+    for k in ("from", "to", "lvl_pct", "rise", "cmd", "ok", "detail", "on"):
         if k in data:
             ev[k] = data[k]
     db.events.insert_one(ev)

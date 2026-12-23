@@ -14,10 +14,11 @@ log = logging.getLogger("ingest")
 
 MQTT_HOST = os.environ.get("MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+BLOCK_AFTER_S = float(os.environ.get("BLOCK_AFTER_S", "600"))   # dry time before "possible blockage"
 MONGO_URI = os.environ.get("MONGO_URI", "mongodb://127.0.0.1:27017/")
 
 
-def make_handlers(db):
+def make_handlers(db, block_after_s=BLOCK_AFTER_S):
     def on_connect(client, userdata, flags, reason_code, properties):
         if reason_code == 0:
             client.subscribe("drainwatch/+/+", qos=1)     # re-subscribed on every reconnect
@@ -41,8 +42,10 @@ def make_handlers(db):
                 doc = logic.clean_reading(dev, data, now)
                 if doc is None:
                     log.warning("rejected reading from %s: %s", dev, msg.payload[:200])
-                else:
-                    logic.record_reading(db, doc)
+                elif logic.record_reading(db, doc):
+                    ev = logic.check_blockage(db, doc, block_after_s)
+                    if ev:                     # published, not stored here: it comes back as an event below,
+                        client.publish(f"drainwatch/{dev}/event", json.dumps(ev), qos=1)   # and reaches the page too
             elif kind == "event":
                 logic.handle_event(db, dev, data, now)
             elif kind == "status":
