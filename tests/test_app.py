@@ -81,8 +81,8 @@ def test_cmd_publishes_validated_json(env):
 @pytest.mark.parametrize("body", [
     {"dev": "dw-sim-01", "cmd": "reboot"}, {"dev": "dw-sim-01", "cmd": "barrier", "mode": "x"},
     {"dev": "#", "cmd": "silence"}, {"dev": "a/b", "cmd": "silence"}, {"dev": "+", "cmd": "silence"}, {"cmd": "silence"},
-    {"dev": "dw-sim-01", "cmd": "set_thresholds", "watch_pct": 90, "danger_pct": 80, "watch_rise": 1, "danger_rise": 3},
-    {"dev": "dw-sim-01", "cmd": "set_thresholds", "watch_pct": "5", "danger_pct": 80, "watch_rise": 1, "danger_rise": 3}])
+    {"dev": "dw-sim-01", "cmd": "set_thresholds", "watch_pct": 90, "danger_pct": 80, "watch_rise": 0.01, "danger_rise": 0.5},
+    {"dev": "dw-sim-01", "cmd": "set_thresholds", "watch_pct": "5", "danger_pct": 80, "watch_rise": 0.01, "danger_rise": 0.5}])
 def test_cmd_rejects_bad_requests(env, body):
     _, bus, c = env
     assert c.post("/api/cmd", json=body).status_code == 400 and bus.sent == []
@@ -97,9 +97,9 @@ def test_cmd_without_broker_is_503(env):
 
 def test_set_thresholds_is_forwarded(env):
     _, bus, c = env
-    body = {"dev": "dw-sim-01", "cmd": "set_thresholds", "watch_pct": 40, "danger_pct": 70, "watch_rise": 0.8, "danger_rise": 2.5}
+    body = {"dev": "dw-sim-01", "cmd": "set_thresholds", "watch_pct": 40, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.4}
     assert c.post("/api/cmd", json=body).status_code == 202
-    assert bus.sent[0][1]["danger_rise"] == 2.5
+    assert bus.sent[0][1]["danger_rise"] == 0.4
 
 
 def test_index_injects_live_config(env):
