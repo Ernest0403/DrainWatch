@@ -67,13 +67,19 @@ class Node:
             event = {"type": "state", "from": STATES[self.state], "to": STATES[new], "dev": self.dev,
                      "ts": int(now), "lvl_pct": round(lp, 1), "rise": round(rise, 4)}
             self.state = new
+            self.silenced = False                                   # a state change turns the buzzer back on
         self.seq += 1
         return {"dev": self.dev, "site": self.site, "boot": self.boot, "seq": self.seq,
                 "ts": 0 if self.ts0 else int(now), "lvl_cm": round(lp / 100 * DEPTH_CM, 1),
                 "lvl_pct": round(lp, 1), "rise": round(rise, 4), "rain": rain,
                 "rain_raw": 4095 - rain * 1200, "soil": soil, "temp": round(27.5 + random.uniform(-.3, .3), 1),
                 "rh": round(85 + random.uniform(-2, 2)), "state": STATES[self.state],
-                "rssi": random.randint(-68, -55), "buf": 0}, event
+                "rssi": random.randint(-68, -55), "buf": 0,
+                "bm": self.barrier, "sil": int(self.silenced)}, event
+
+    def status(self):
+        """Body of the retained status message: online plus the thresholds in force."""
+        return {"online": True, "thr": dict(self.thr)}
 
     def interval(self):
         return (10 if self.state == 0 else 2) / self.speed
@@ -85,6 +91,7 @@ class Node:
         if name == "silence":
             self.silenced = True
         elif name == "test_alarm":
+            self.silenced = False                                   # the node un-silences itself for the test
             self.test_until = time.time() + 5
         elif name == "barrier" and c.get("mode") in ("auto", "open", "close"):
             self.barrier = c["mode"]
@@ -106,7 +113,7 @@ def run(a):
     def on_connect(c, userdata, flags, rc, props):
         if rc == 0:
             c.subscribe(f"drainwatch/{a.dev}/cmd", qos=1)
-            pub("status", {"online": True}, retain=True, qos=1)
+            pub("status", node.status(), retain=True, qos=1)
 
     def on_message(c, userdata, msg):
         try:
@@ -115,6 +122,8 @@ def run(a):
             ack = {"type": "cmd_ack", "cmd": None, "ok": False, "detail": "not JSON"}
         ack.update(dev=a.dev, ts=int(time.time()))
         pub("event", ack)
+        if ack["cmd"] == "set_thresholds" and ack["ok"]:
+            pub("status", node.status(), retain=True, qos=1)         # report the new thresholds, like the firmware
 
     client.on_connect, client.on_message = on_connect, on_message
     client.reconnect_delay_set(1, 10)

@@ -108,6 +108,16 @@ def test_index_injects_live_config(env):
     assert '"live": true' in html and '"dev": "dw-sim-01"' in html
 
 
+def test_site_name_for_default_node_comes_from_dw_site(env, monkeypatch):
+    d, _, c = env
+    d.devices.insert_many([{"_id": "dw-node-01", "site": "drain-a"}, {"_id": "dw-sim-01", "site": "Sim drain"}])
+    monkeypatch.setenv("DW_SITE", "Drain A, USM Penang")
+    assert '"site": "Drain A, USM Penang"' in c.get("/").get_data(as_text=True)               # default node
+    assert '"site": "Sim drain"' in c.get("/?dev=dw-sim-01").get_data(as_text=True)            # others keep their own
+    monkeypatch.delenv("DW_SITE")
+    assert '"site": "drain-a"' in c.get("/").get_data(as_text=True)                           # no env: what the node says
+
+
 def test_stream_sends_queued_lines(env):
     _, bus, c = env
     bus.q.put('event: telemetry\ndata: {"dev": "x"}\n\n')

@@ -90,7 +90,15 @@ while not stream.empty():
 tele = [json.loads(l.split("data: ", 1)[1]) for l in lines if l.startswith("event: telemetry")]
 check("SSE carried telemetry for every node with int ts", {t["dev"] for t in tele} >= {"dw-sim-01", "dw-sim-03"}
       and all(isinstance(t["ts"], int) and t["ts"] > 1_577_836_800 for t in tele), f"({len(tele)} messages)")
-check("SSE carried status as {dev, online}", any(l.startswith("event: status") and '"online"' in l for l in lines))
+status = [json.loads(l.split("data: ", 1)[1]) for l in lines if l.startswith("event: status")]
+check("SSE carried status as {dev, online, thr}", any(x["online"] and set(x["thr"]) ==
+      {"watch_pct", "danger_pct", "watch_rise", "danger_rise"} for x in status), f"({len(status)} messages)")
+tele_sim = [t for t in tele if t["dev"] == "dw-sim-01"]
+check("telemetry carried the node's barrier mode and silence flag", tele_sim and all(
+      t["bm"] in ("auto", "open", "close") and t["sil"] in (0, 1) for t in tele_sim))
+latest = next(d for d in web.get("/api/devices").get_json() if d["dev"] == "dw-sim-01")
+check("API shows the node's thresholds and the barrier mode set by the earlier command",
+      latest.get("thresholds", {}).get("danger_rise") == 0.5 and latest["latest"]["bm"] == "close" and latest["latest"]["sil"] == 0)
 hist = web.get("/api/history?dev=dw-sim-01&range=1h").get_json()
 check("history 1h returns raw rows", len(hist) == n1, f"({len(hist)} vs {n1})")
 check("devices route lists all three", len(web.get("/api/devices").get_json()) == 3)

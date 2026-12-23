@@ -42,6 +42,24 @@ def test_null_optional_fields_are_kept_as_none():
     assert doc["temp"] is None and doc["rh"] is None and doc["soil"] is None
 
 
+def test_barrier_mode_and_silence_flag_are_stored_when_sent():
+    doc = logic.clean_reading("dw-sim-01", good(bm="close", sil=1), NOW)
+    assert doc["bm"] == "close" and doc["sil"] == 1
+    assert "bm" not in logic.clean_reading("dw-sim-01", good(), NOW)                     # older firmware sends neither
+    assert "sil" not in logic.clean_reading("dw-sim-01", good(bm=None, sil=None), NOW)
+
+
+@pytest.mark.parametrize("bad", [good(bm="sideways"), good(bm=1), good(sil=2), good(sil="1"), good(sil=-1)])
+def test_bad_barrier_mode_or_silence_flag_is_rejected(bad):
+    assert logic.clean_reading("dw-sim-01", bad, NOW) is None
+
+
+def test_latest_reading_keeps_barrier_mode_and_silence(db):
+    logic.record_reading(db, logic.clean_reading("dw-sim-01", good(bm="open", sil=0), NOW))
+    latest = db.devices.find_one({"_id": "dw-sim-01"})["latest"]
+    assert latest["bm"] == "open" and latest["sil"] == 0
+
+
 @pytest.mark.parametrize("ts", [0, None, "123", 1_000, TS + 3600 * 24, True])
 def test_unsynced_or_silly_ts_becomes_server_time(ts):
     assert logic.clean_reading("dw-sim-01", good(ts=ts), NOW)["ts"] == NOW
