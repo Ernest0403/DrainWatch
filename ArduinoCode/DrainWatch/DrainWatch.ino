@@ -157,8 +157,21 @@ static float readRawLevelCm() {
   return constrain(frac, 0.0f, 1.0f) * DRAIN_DEPTH_CM;
 }
 
+// The median of the last LEVEL_SMOOTH reads. The sensor sometimes jumps for a read or two (a splash, a
+// poor contact), which looked like a sudden flood. A real change shows up about half a second later.
+static const int LEVEL_SMOOTH = 5;
+
 float readLevelCm() {
-  return readRawLevelCm();
+  static float last[LEVEL_SMOOTH];
+  static int   count = 0, head = 0;
+  last[head] = readRawLevelCm();
+  head = (head + 1) % LEVEL_SMOOTH;
+  if (count < LEVEL_SMOOTH) count++;
+
+  float s[LEVEL_SMOOTH];
+  std::copy(last, last + count, s);
+  std::sort(s, s + count);
+  return s[count / 2];
 }
 
 void pushLevel(float levelCm, uint32_t tMs) {
