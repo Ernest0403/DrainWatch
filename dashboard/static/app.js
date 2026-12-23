@@ -13,6 +13,9 @@ const fmtTs = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-dig
 const fmtD = new Intl.DateTimeFormat('en-MY', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 const RANGE_MS = { '1h': 3600e3, '6h': 21600e3, '24h': 86400e3, '7d': 604800e3 };
 
+// Time to Danger is shown only above this rise: in still water the sensor's own noise is about 0.013 cm/s
+const ETA_MIN_RISE = 0.03;
+
 const S = [];                 // readings received so far: the latest one drives the banner and KPIs
 let hist = [];                 // chart data for the currently selected range
 const E = [];                  // event log, newest first
@@ -34,6 +37,14 @@ function toStateIndex(r) {
   if (typeof r.state === 'string') return STATE_IDX[r.state] ?? 0;
   return 0;
 }
+
+/* Seconds until the water reaches the Danger level if it keeps rising at the present rate, or null.
+   Given only in Watch: in Normal the node has decided there is no warning. */
+function etaDanger(r) {
+  if (r.state !== 1 || r.rise < ETA_MIN_RISE) return null;
+  return Math.max(0, (cfg.dangerPct - r.lvl_pct) / 100 * CONFIG.depthCm / r.rise);
+}
+const fmtEta = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`;
 
 /* colours resolved from CSS so the canvas follows the theme */
 const probe = $('probe');
@@ -145,12 +156,12 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolour);
    ======================================================================== */
 function renderBanner(r) {
   document.body.dataset.state = r.state;
-  const pct = r.lvl_pct.toFixed(0), rise = r.rise;
+  const pct = r.lvl_pct.toFixed(0), rise = r.rise, eta = etaDanger(r);
   $('stateWord').textContent = NAMES[r.state];
   $('stateLine').textContent = r.state === 2
     ? `Water at ${pct}% of drain depth and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(4)} cm/s. Avoid the underpass.`
-    : r.state === 1 ? `Water at ${pct}% and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(4)} cm/s${r.rain ? ' while raining' : ''}. Be ready to move vehicles.`
-    : `Water at ${pct}% of drain depth. No flood risk.`;
+    : r.state === 1 ? `Water at ${pct}% and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(4)} cm/s${r.rain ? ' while raining' : ''}. ${eta !== null ? `Danger level in about ${fmtEta(eta)}. ` : ''}Be ready to move vehicles.`
+    : `Water at ${pct}% of drain depth. ${$('blockBox').hidden ? 'No flood risk.' : 'It is not going down after the rain.'}`;
   const closed = barrierMode === 'close' || (barrierMode === 'auto' && r.state === 2);
   $('barrierTxt').textContent = `Barrier: ${closed ? 'closed' : 'open'}${barrierMode === 'auto' ? ' (auto)' : ' (manual)'}`;
   $('alarmTxt').textContent = r.state === 0 ? 'Local alarm: off' : silenced ? 'Local alarm: silenced' : r.state === 2 ? 'Local alarm: beeping fast' : 'Local alarm: beeping once a second';
@@ -162,8 +173,11 @@ function renderBanner(r) {
   $('kLvlS').textContent = `${pct}% of ${CONFIG.depthCm} cm depth`;
   $('kLvlM').style.width = Math.min(100, r.lvl_pct) + '%';
   $('kLvlM').style.background = r.state === 2 ? C.danger : r.state === 1 ? C.watch : C.water;
-  $('kRise').textContent = `${sign(rise)} cm/s`;
+  $('kRise').textContent = sign(rise);
+  $('kRise').append(Object.assign(document.createElement('small'), { textContent: ' cm/s' }));
   $('kRiseS').textContent = rise >= cfg.dangerRise ? 'At Danger rate' : rise >= cfg.watchRise ? 'Rising fast' : rise > 0.001 ? 'Rising slowly' : rise < -0.001 ? 'Falling' : 'Steady';
+  $('kEta').textContent = r.state === 2 ? 'Now' : eta !== null ? `~${fmtEta(eta)}` : '–';
+  $('kEtaS').textContent = r.state === 2 ? 'In Danger' : eta !== null ? 'If it keeps rising like this' : r.state === 1 ? 'Not rising fast enough' : 'No warning';
   $('kRain').textContent = r.rain ? 'Raining' : 'Dry';
   $('kRainS').textContent = r.rain === 2 ? 'Heavy' : r.rain === 1 ? 'Light' : 'No rain on sensor';
   $('kSoil').textContent = r.soil != null ? `${r.soil.toFixed(0)}%` : '–';
@@ -193,6 +207,9 @@ function logLabel(ev) {
   if (ev.type === 'cmd_ack') return ev.ok
     ? { kind: 'x', tagText: 'Node', text: `Node confirmed: ${ev.cmd}`, lvl: null, rise: null }
     : { kind: 'x', tagText: 'Node', text: `Node refused: ${ev.cmd}${ev.detail ? ', ' + ev.detail : ''}`, lvl: null, rise: null };
+  if (ev.type === 'blockage') return ev.on
+    ? { kind: 1, tagText: 'Drain', text: 'Possible blockage: water not going down', lvl: ev.lvl_pct, rise: ev.rise }
+    : { kind: 0, tagText: 'Drain', text: 'Water going down again', lvl: ev.lvl_pct, rise: ev.rise };
   return { kind: 'x', tagText: 'Event', text: ev.type, lvl: null, rise: null };
 }
 function renderLog() {
@@ -246,6 +263,7 @@ async function runCommand(cmd, label, els, extra) {
     if (pending === mine) { for (const el of els) el.disabled = false; say('ctlStatus', `${label}: no reply from the node.`); pending = null; }
   }, 10000);
 }
+const setBlocked = on => { $('blockBox').hidden = !on; };
 function setBarrier(mode) {
   barrierMode = mode;
   for (const o of document.querySelectorAll('[data-b]')) o.setAttribute('aria-pressed', o.dataset.b === mode ? 'true' : 'false');
@@ -307,6 +325,7 @@ const handlers = {
   event(ev) {
     E.unshift(ev);
     if (ev.type === 'cmd_ack') settleCommand(ev);
+    if (ev.type === 'blockage') setBlocked(ev.on);
     render();
   },
   status(isOnline, thr) { setOnline(isOnline); if (thr) applyThr(thr); else render(); },
@@ -321,6 +340,7 @@ async function loadDevice() {        // the node's row from /api/devices; false 
   const d = await source.device();
   if (!d) return false;
   setOnline(d.online);
+  setBlocked(d.blocked);
   if (d.thresholds) applyThr(d.thresholds);
   if (d.latest) {
     d.latest.state = toStateIndex(d.latest);
