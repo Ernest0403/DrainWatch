@@ -56,7 +56,11 @@ def create_app(db, bus):
     def index():
         dev = request.args.get("dev", default_dev)
         row = db.devices.find_one({"_id": dev}) or {}
-        cfg = {"live": True, "dev": dev, "site": row.get("site") or os.environ.get("DW_SITE", "DrainWatch"),
+        env_site = os.environ.get("DW_SITE")
+        # the node reports a short id ("drain-a"); for the default node the configured name is nicer.
+        # Other nodes (simulators) show what they report.
+        site = (env_site if dev == default_dev and env_site else row.get("site")) or env_site or "DrainWatch"
+        cfg = {"live": True, "dev": dev, "site": site,
                "depthCm": float(os.environ.get("DW_DEPTH_CM", "4"))}
         return render_template("index.html", cfg=cfg)
 

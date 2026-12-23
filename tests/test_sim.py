@@ -39,3 +39,25 @@ def test_ts0_mode_and_commands():
     assert n.thr["watch_pct"] == 40.0
     assert not n.command({"cmd": "set_thresholds", "watch_pct": 90, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.5})["ok"]
     assert not n.command({"cmd": "explode"})["ok"]
+
+
+def test_telemetry_reports_barrier_mode_and_silence_like_the_firmware():
+    n = s.Node("dw-sim-01")
+    assert n.reading(n.t0)[0]["bm"] == "auto" and n.reading(n.t0)[0]["sil"] == 0
+    n.command({"cmd": "barrier", "mode": "open"}); n.command({"cmd": "silence"})
+    r = n.reading(n.t0)[0]
+    assert r["bm"] == "open" and r["sil"] == 1
+    n.command({"cmd": "test_alarm"})                       # the test un-silences the buzzer
+    assert n.reading(n.t0)[0]["sil"] == 0
+    n.command({"cmd": "silence"})
+    n.state = 1                                            # a state change un-silences it too
+    n.reading(n.t0 + 60 * 20 * 0.5)                        # storm peak: target state is higher or lower than 1
+    assert n.silenced is False
+
+
+def test_status_carries_the_thresholds_in_force():
+    n = s.Node("dw-sim-01")
+    assert n.status() == {"online": True, "thr": {"watch_pct": 50.0, "danger_pct": 80.0,
+                                                  "watch_rise": 0.0083, "danger_rise": 0.5}}
+    n.command({"cmd": "set_thresholds", "watch_pct": 40, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.5})
+    assert n.status()["thr"]["watch_pct"] == 40.0
