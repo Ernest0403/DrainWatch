@@ -61,3 +61,11 @@ def test_status_carries_the_thresholds_in_force():
                                                   "watch_rise": 0.0083, "danger_rise": 0.5}}
     n.command({"cmd": "set_thresholds", "watch_pct": 40, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.5})
     assert n.status()["thr"]["watch_pct"] == 40.0
+
+
+def test_sudden_rise_uses_the_short_window():
+    n = s.Node("d")
+    n.lvl = lambda t: 10 + 40 * (t >= 100)             # 1.6 cm jump at t = 100 s
+    assert n.reading(n.t0 + 101)[0]["rise"] > 0.5      # 3 s window catches it
+    assert n.reading(n.t0 + 105)[0]["rise"] == 0.16    # then the 10 s window
+    assert n.reading(n.t0 + 111)[0]["rise"] == 0
