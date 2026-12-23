@@ -11,7 +11,7 @@ TS = int(NOW.timestamp()) - 5
 
 def good(**kw):
     d = {"dev": "dw-sim-01", "site": "drain-a", "boot": 7, "seq": 1, "ts": TS, "lvl_cm": 54.2, "lvl_pct": 45.2,
-         "rise": 1.3, "rain": 1, "rain_raw": 1830, "soil": 82, "temp": 28.6, "rh": 91, "state": "WATCH",
+         "rise": 0.0125, "rain": 1, "rain_raw": 1830, "soil": 82, "temp": 28.6, "rh": 91, "state": "WATCH",
          "rssi": -61, "buf": 0}
     d.update(kw)
     return d
@@ -94,7 +94,7 @@ def test_status_writes_an_event_only_on_change(db):
 
 
 def test_status_thresholds_are_stored_when_valid(db):
-    thr = {"watch_pct": 40, "danger_pct": 70, "watch_rise": 0.8, "danger_rise": 2.5}
+    thr = {"watch_pct": 40, "danger_pct": 70, "watch_rise": 0.01, "danger_rise": 0.5}
     logic.handle_status(db, "dw-sim-01", {"online": True, "thr": thr}, NOW)
     assert db.devices.find_one({"_id": "dw-sim-01"})["thresholds"] == thr
     logic.handle_status(db, "dw-sim-01", {"online": True, "thr": {"watch_pct": "x"}}, NOW)
@@ -103,7 +103,7 @@ def test_status_thresholds_are_stored_when_valid(db):
 
 def test_events_are_whitelisted(db):
     logic.handle_event(db, "dw-sim-01", {"type": "state", "from": "NORMAL", "to": "WATCH", "lvl_pct": 51,
-                                         "rise": 1.2, "ts": TS, "evil": "x"}, NOW)
+                                         "rise": 0.012, "ts": TS, "evil": "x"}, NOW)
     logic.handle_event(db, "dw-sim-01", {"type": "cmd_ack", "cmd": "silence", "ok": True}, NOW)
     logic.handle_event(db, "dw-sim-01", {"type": "something_else"}, NOW)
     logic.handle_event(db, "dw-sim-01", "junk", NOW)
