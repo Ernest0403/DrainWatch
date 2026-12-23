@@ -4,7 +4,6 @@ Run: pip install amqtt mongomock && python tests/e2e_local.py"""
 import asyncio
 import json
 import os
-import queue
 import subprocess
 import sys
 import threading
@@ -39,21 +38,23 @@ time.sleep(2)
 db = mongomock.MongoClient(tz_aware=True)["drainwatch"]
 db.readings.create_index([("dev", 1), ("boot", 1), ("seq", 1)], unique=True)
 ing = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="dw-ingest")
-ing.on_connect, ing.on_message = ingest.make_handlers(db)
+ing.on_connect, ing.on_message = ingest.make_handlers(db, block_after_s=2)      # the fake storms last 20 s
 ing.connect("127.0.0.1", PORT); ing.loop_start()
 bus = Bus("127.0.0.1", PORT); bus.start()
 os.makedirs("/tmp/e2e_tpl", exist_ok=True)
 open("/tmp/e2e_tpl/index.html", "w").write("{{ cfg|tojson }}")
 app = create_app(db, bus); app.template_folder = "/tmp/e2e_tpl"
 web = app.test_client()
-stream = bus.subscribe()
+stream, lines = bus.subscribe(), []
+threading.Thread(target=lambda: [lines.append(stream.get()) for _ in iter(int, 1)], daemon=True).start()   # read like a browser
 time.sleep(1)
 
 sim = os.path.join(ROOT, "cloud/sim/simulator.py")
 base = [sys.executable, sim, "--port", str(PORT), "--speed", "60", "--period", "20"]
 procs = [subprocess.Popen(base + ["--dev", "dw-sim-01", "--dup-rate", "0.3", "--offline-at", "6", "--offline-for", "6"]),
          subprocess.Popen(base + ["--dev", "dw-sim-02", "--crash-at", "5"]),
-         subprocess.Popen(base + ["--dev", "dw-sim-03", "--ts0"])]
+         subprocess.Popen(base + ["--dev", "dw-sim-03", "--ts0"]),
+         subprocess.Popen(base + ["--dev", "dw-sim-04", "--blocked"])]
 time.sleep(3)
 r = web.post("/api/cmd", json={"dev": "dw-sim-01", "cmd": "barrier", "mode": "close"})
 assert r.status_code == 202, r.data
@@ -84,9 +85,7 @@ check("last will marked the crashed node offline", d2 and d2["online"] is False 
       db.events.count_documents({"dev": "dw-sim-02", "type": "offline"}) == 1, str(d2 and d2.get("online")))
 d3 = db.readings.find_one({"dev": "dw-sim-03"})
 check("ts=0 became server time", d3 and d3["ts"] > datetime(2020, 1, 1, tzinfo=timezone.utc), str(d3 and d3["ts"]))
-lines = []
-while not stream.empty():
-    lines.append(stream.get_nowait())
+lines = list(lines)
 tele = [json.loads(l.split("data: ", 1)[1]) for l in lines if l.startswith("event: telemetry")]
 check("SSE carried telemetry for every node with int ts", {t["dev"] for t in tele} >= {"dw-sim-01", "dw-sim-03"}
       and all(isinstance(t["ts"], int) and t["ts"] > 1_577_836_800 for t in tele), f"({len(tele)} messages)")
@@ -101,8 +100,13 @@ check("API shows the node's thresholds and the barrier mode set by the earlier c
       latest.get("thresholds", {}).get("danger_rise") == 0.5 and latest["latest"]["bm"] == "close" and latest["latest"]["sil"] == 0)
 hist = web.get("/api/history?dev=dw-sim-01&range=1h").get_json()
 check("history 1h returns raw rows", len(hist) == n1, f"({len(hist)} vs {n1})")
-check("devices route lists all three", len(web.get("/api/devices").get_json()) == 3)
+check("devices route lists all four", len(web.get("/api/devices").get_json()) == 4)
 check("healthz ok", web.get("/healthz").status_code == 200)
+blk = [e["on"] for e in db.events.find({"dev": "dw-sim-04", "type": "blockage"}).sort("_id", 1)]
+check("blocked drain: warning on, then off at the next storm", blk[:2] == [True, False], str(blk))
+check("no blockage warning for the draining nodes",
+      db.events.count_documents({"dev": {"$ne": "dw-sim-04"}, "type": "blockage"}) == 0)
+check("SSE carried the blockage event", any(l.startswith("event: event") and '"blockage"' in l for l in lines))
 print("ALL PASS" if ok else "SOME FAILED")
 sys.stdout.flush()      # os._exit() skips the normal stdio flush; without this the line above is lost whenever stdout isn't a TTY
 os._exit(0 if ok else 1)

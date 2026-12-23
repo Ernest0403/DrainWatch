@@ -6,6 +6,8 @@ Wants=mongod.service mosquitto.service
 
 [Service]
 WorkingDirectory=/opt/drainwatch/cloud/ingest
+# dry time before "possible blockage": 30 s suits the 4 cm model; remove this line on a real drain (default 600 s)
+Environment=BLOCK_AFTER_S=30
 ExecStart=/opt/drainwatch/venv/bin/python ingest.py
 Restart=always
 RestartSec=3

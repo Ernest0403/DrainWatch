@@ -71,6 +71,7 @@ def create_app(db, bus):
             out.append({"dev": d["_id"], "site": d.get("site", ""), "online": d.get("online", False),
                         "last_seen": hist.epoch(d["last_seen"]) if d.get("last_seen") else None,
                         "state": d.get("state", "NORMAL"),
+                        "blocked": bool((d.get("drain") or {}).get("blocked")),
                         "latest": public(d["latest"]) if d.get("latest") else None,
                         **({"thresholds": d["thresholds"]} if d.get("thresholds") else {})})
         return jsonify(out)
