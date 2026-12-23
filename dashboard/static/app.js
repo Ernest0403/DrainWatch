@@ -5,7 +5,8 @@
 const CONFIG = Object.assign({ dev: 'dw-node-01', site: 'DrainWatch', depthCm: 4 }, window.DW_CONFIG || {});
 const NAMES = ['Normal', 'Watch', 'Danger'];
 const STATE_IDX = { NORMAL: 0, WATCH: 1, DANGER: 2 };
-const cfg = { watchPct: 50, dangerPct: 80, watchRise: 0.5, dangerRise: 1.5, soilSat: 80 };
+// defaults match struct Config in DrainWatch.ino; rise is in cm/s everywhere (node, database, API, page)
+const cfg = { watchPct: 50, dangerPct: 80, watchRise: 0.0083, dangerRise: 0.5, soilSat: 80 };
 const $ = id => document.getElementById(id);
 const fmtT = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-digit', hour12: false });
 const fmtTs = new Intl.DateTimeFormat('en-MY', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -24,7 +25,7 @@ let bufTimer = null;            // debounce for replayed (buf) readings
 let rangeTimer = null;          // periodic reload for ranges longer than 1 h
 let everConnected = false;      // so the first stream open doesn't trigger a reload
 
-const sign = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1);
+const sign = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(4);      // rise in cm/s
 const say = (id, msg) => { $(id).textContent = msg; };
 const dispState = s => typeof s === 'number' ? NAMES[s] : (NAMES[STATE_IDX[s]] ?? s);
 function toStateIndex(r) {
@@ -113,15 +114,17 @@ const xAxis = () => {
 const base = (yOpts, kind) => ({ animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
   interaction: { mode: 'nearest', axis: 'x', intersect: false },
   plugins: { legend: { display: false }, bands: { kind },
-    tooltip: { filter: i => i.datasetIndex === 0, callbacks: { title: it => fmtTs.format(it[0].parsed.x), label: it => kind === 'rain' ? `${it.parsed.y.toFixed(2)} cm/min` : `${it.parsed.y.toFixed(1)}% of depth${it.raw.buf ? ' (back-filled)' : ''}` } } },
+    tooltip: { filter: i => i.datasetIndex === 0, callbacks: { title: it => fmtTs.format(it[0].parsed.x), label: it => kind === 'rain' ? `${it.parsed.y.toFixed(4)} cm/s` : `${it.parsed.y.toFixed(1)}% of depth${it.raw.buf ? ' (back-filled)' : ''}` } } },
   scales: { x: xAxis(), y: Object.assign({ grid: { color: C.line }, border: { color: C.line }, ticks: { color: C.muted } }, yOpts) } });
 const line = (color, dash) => ({ data: [], borderColor: color, borderWidth: dash ? 1.5 : 2, borderDash: dash ? [6, 4] : [], pointRadius: 0, tension: 0 });
 const lvlChart = new Chart($('lvl'), { type: 'line', plugins: [bands],
   data: { datasets: [Object.assign(line(C.water), { pointRadius: c => c.raw && c.raw.buf ? 2.5 : 0, pointBackgroundColor: C.bg, pointBorderColor: C.water }), line(C.watch, true), line(C.danger, true)] },
   options: base({ min: 0, max: 100, ticks: { color: C.muted, callback: v => v + '%' } }, 'state') });
+// The dashed line is the Watch rise: real rises are about 0.01 cm/s, so a Danger line at 0.5 would flatten them.
+// The suggested range keeps the Watch line in view and stops sensor noise from filling the chart.
 const riseChart = new Chart($('rise'), { type: 'line', plugins: [bands],
-  data: { datasets: [line(C.water), line(C.danger, true)] },
-  options: base({ suggestedMin: -1, suggestedMax: 4 }, 'rain') });
+  data: { datasets: [line(C.water), line(C.watch, true)] },
+  options: base({ suggestedMin: -0.005, suggestedMax: 0.015 }, 'rain') });
 
 function recolour() {
   readColours();
@@ -131,7 +134,7 @@ function recolour() {
     ch.options.scales.y.ticks.color = C.muted;
   }
   const d = lvlChart.data.datasets; d[0].borderColor = C.water; d[0].pointBorderColor = C.water; d[0].pointBackgroundColor = C.bg; d[1].borderColor = C.watch; d[2].borderColor = C.danger;
-  const e = riseChart.data.datasets; e[0].borderColor = C.water; e[1].borderColor = C.danger;
+  const e = riseChart.data.datasets; e[0].borderColor = C.water; e[1].borderColor = C.watch;
   render();
 }
 new MutationObserver(recolour).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -145,12 +148,12 @@ function renderBanner(r) {
   const pct = r.lvl_pct.toFixed(0), rise = r.rise;
   $('stateWord').textContent = NAMES[r.state];
   $('stateLine').textContent = r.state === 2
-    ? `Water at ${pct}% of drain depth and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(1)} cm/min. Avoid the underpass.`
-    : r.state === 1 ? `Water at ${pct}% and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(1)} cm/min${r.rain ? ' while raining' : ''}. Be ready to move vehicles.`
+    ? `Water at ${pct}% of drain depth and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(4)} cm/s. Avoid the underpass.`
+    : r.state === 1 ? `Water at ${pct}% and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(4)} cm/s${r.rain ? ' while raining' : ''}. Be ready to move vehicles.`
     : `Water at ${pct}% of drain depth. No flood risk.`;
   const closed = barrierMode === 'close' || (barrierMode === 'auto' && r.state === 2);
   $('barrierTxt').textContent = `Barrier: ${closed ? 'closed' : 'open'}${barrierMode === 'auto' ? ' (auto)' : ' (manual)'}`;
-  $('alarmTxt').textContent = r.state === 0 ? 'Local alarm: off' : silenced ? 'Local alarm: silenced' : r.state === 2 ? 'Local alarm: sounding' : 'Local alarm: beep every 10 s';
+  $('alarmTxt').textContent = r.state === 0 ? 'Local alarm: off' : silenced ? 'Local alarm: silenced' : r.state === 2 ? 'Local alarm: beeping fast' : 'Local alarm: beeping once a second';
   $('sinceTxt').textContent = `${NAMES[r.state]} since ${fmtT.format(stateSince || r.ts)}`;
   $('seen').textContent = `${online === false ? 'Last seen' : 'Last reading'} ${fmtTs.format(r.ts)}`;
   $('rssi').textContent = r.rssi ? `Wi-Fi ${r.rssi} dBm` : 'Wi-Fi –';
@@ -159,8 +162,8 @@ function renderBanner(r) {
   $('kLvlS').textContent = `${pct}% of ${CONFIG.depthCm} cm depth`;
   $('kLvlM').style.width = Math.min(100, r.lvl_pct) + '%';
   $('kLvlM').style.background = r.state === 2 ? C.danger : r.state === 1 ? C.watch : C.water;
-  $('kRise').textContent = `${sign(rise)} cm/min`;
-  $('kRiseS').textContent = rise >= cfg.dangerRise ? 'At Danger rate' : rise >= cfg.watchRise ? 'Rising fast' : rise > 0.2 ? 'Rising slowly' : rise < -0.2 ? 'Falling' : 'Steady';
+  $('kRise').textContent = `${sign(rise)} cm/s`;
+  $('kRiseS').textContent = rise >= cfg.dangerRise ? 'At Danger rate' : rise >= cfg.watchRise ? 'Rising fast' : rise > 0.001 ? 'Rising slowly' : rise < -0.001 ? 'Falling' : 'Steady';
   $('kRain').textContent = r.rain ? 'Raining' : 'Dry';
   $('kRainS').textContent = r.rain === 2 ? 'Heavy' : r.rain === 1 ? 'Light' : 'No rain on sensor';
   $('kSoil').textContent = r.soil != null ? `${r.soil.toFixed(0)}%` : '–';
@@ -176,7 +179,7 @@ function renderCharts() {
   lvlChart.data.datasets[1].data = [{ x: xmin, y: cfg.watchPct }, { x: xmax, y: cfg.watchPct }];
   lvlChart.data.datasets[2].data = [{ x: xmin, y: cfg.dangerPct }, { x: xmax, y: cfg.dangerPct }];
   riseChart.data.datasets[0].data = hist.map(p => ({ x: p.ts, y: p.rise }));
-  riseChart.data.datasets[1].data = [{ x: xmin, y: cfg.dangerRise }, { x: xmax, y: cfg.dangerRise }];
+  riseChart.data.datasets[1].data = [{ x: xmin, y: cfg.watchRise }, { x: xmax, y: cfg.watchRise }];
   lvlChart.update('none'); riseChart.update('none');
 }
 function logLabel(ev) {

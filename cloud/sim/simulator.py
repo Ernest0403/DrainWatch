@@ -10,13 +10,14 @@ import time
 import paho.mqtt.client as mqtt
 
 STATES = ("NORMAL", "WATCH", "DANGER")
-DEFAULT_THR = {"watch_pct": 50.0, "danger_pct": 80.0, "watch_rise": 0.5, "danger_rise": 1.5}
+# same defaults as struct Config in DrainWatch.ino; rise thresholds are in cm/s
+DEFAULT_THR = {"watch_pct": 50.0, "danger_pct": 80.0, "watch_rise": 0.0083, "danger_rise": 0.5}
 DEPTH_CM = 4.0
-SOIL_SAT, HOLD_S = 80, 60
+SOIL_SAT, HOLD_S, RISE_WIN_S = 80, 2, 3       # downgrade hold and rise window, as in the firmware
 
 
 def evaluate(lvl_pct, rise, rain, soil, thr):
-    """Target state index, with the same rules as the dashboard sample page and the firmware."""
+    """Target state index, with the same rules as evaluateState() in the firmware."""
     watch_rise = thr["watch_rise"] / 2 if soil >= SOIL_SAT else thr["watch_rise"]
     if lvl_pct >= thr["danger_pct"] or rise >= thr["danger_rise"]:
         return 2
@@ -50,7 +51,7 @@ class Node:
         """Advance the node to wall time `now`. Return (telemetry, state-change event or None)."""
         sim_t = (now - self.t0) * self.speed
         lp = self.lvl(sim_t)
-        rise = (lp - self.lvl(sim_t - 60)) / 100 * DEPTH_CM        # cm/min over the last sim minute
+        rise = (lp - self.lvl(sim_t - RISE_WIN_S)) / 100 * DEPTH_CM / RISE_WIN_S   # cm/s over the last 3 sim seconds
         ph = self.phase(sim_t)
         rain = 2 if 0.15 < ph < 0.6 else 1 if 0.1 < ph <= 0.15 or 0.6 <= ph < 0.7 else 0
         soil = round(60 + 35 * ph)
@@ -64,12 +65,12 @@ class Node:
             self.clear_since, new = None, self.state
         if new != self.state:
             event = {"type": "state", "from": STATES[self.state], "to": STATES[new], "dev": self.dev,
-                     "ts": int(now), "lvl_pct": round(lp, 1), "rise": round(rise, 2)}
+                     "ts": int(now), "lvl_pct": round(lp, 1), "rise": round(rise, 4)}
             self.state = new
         self.seq += 1
         return {"dev": self.dev, "site": self.site, "boot": self.boot, "seq": self.seq,
                 "ts": 0 if self.ts0 else int(now), "lvl_cm": round(lp / 100 * DEPTH_CM, 1),
-                "lvl_pct": round(lp, 1), "rise": round(rise, 2), "rain": rain,
+                "lvl_pct": round(lp, 1), "rise": round(rise, 4), "rain": rain,
                 "rain_raw": 4095 - rain * 1200, "soil": soil, "temp": round(27.5 + random.uniform(-.3, .3), 1),
                 "rh": round(85 + random.uniform(-2, 2)), "state": STATES[self.state],
                 "rssi": random.randint(-68, -55), "buf": 0}, event
