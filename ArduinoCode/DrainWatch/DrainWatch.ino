@@ -89,8 +89,9 @@ static const char* BARRIER_NAMES[3] = { "auto", "open", "close" };
 // ---- Hardware Objects ----
 static DHT dht(DHT_PIN, DHT_TYPE);
 
-// ---- Rise-Rate Buffer (3 s window: 12 samples x 250 ms) ----
-static const int WIN = 12;
+// ---- Rise-Rate Buffer (one sample every 250 ms) ----
+static const int WIN      = 40;  // 10 s: the reported rise and the WATCH rule (long, to average out sensor noise)
+static const int WIN_FAST = 12;  // 3 s: only to catch a sudden DANGER rise, which 10 s would average away
 static float     hBuf[WIN];
 static uint32_t  tBuf[WIN];
 static int       hCount = 0, hHead = 0;
@@ -167,23 +168,33 @@ void pushLevel(float levelCm, uint32_t tMs) {
   if (hCount < WIN) hCount++;
 }
 
-float riseRateCmPerSec() {
-  if (hCount < 4) return 0.0f;
+// Least-squares slope over the newest `samples` readings
+static float slopeCmPerSec(int samples) {
+  int n = min(samples, hCount);
+  if (n < 4) return 0.0f;
   double tMean = 0.0, hMean = 0.0;
-  for (int i = 0; i < hCount; i++) {
+  for (int k = 1; k <= n; k++) {
+    int i = (hHead - k + WIN) % WIN;
     tMean += tBuf[i] / 1000.0;
     hMean += hBuf[i];
   }
-  tMean /= hCount;
-  hMean /= hCount;
+  tMean /= n;
+  hMean /= n;
 
   double num = 0.0, den = 0.0;
-  for (int i = 0; i < hCount; i++) {
+  for (int k = 1; k <= n; k++) {
+    int i = (hHead - k + WIN) % WIN;
     double dt = tBuf[i] / 1000.0 - tMean;
     num += dt * (hBuf[i] - hMean);
     den += dt * dt;
   }
   return den > 0.0 ? (float)(num / den) : 0.0f;
+}
+
+// The 10 s slope, unless the last 3 s already rise fast enough for DANGER
+float riseRateCmPerSec() {
+  float fast = slopeCmPerSec(WIN_FAST);
+  return fast >= cfg.dangerRise ? fast : slopeCmPerSec(WIN);
 }
 
 void readRain(uint8_t &rainLevel, uint16_t &rainRaw) {
