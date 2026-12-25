@@ -161,3 +161,58 @@ def test_devices_reports_a_possible_blockage(env):
         if i == 0: assert c.get("/api/devices").get_json()[0]["blocked"] is False
         logic.check_blockage(d, doc, 15)
     assert c.get("/api/devices").get_json()[0]["blocked"] is True
+
+
+def changes(d, *steps):
+    """Store state changes given as (seconds ago, from, to)."""
+    for ago, old, new in steps:
+        logic.handle_event(d, "dw-sim-01", {"type": "state", "from": old, "to": new,
+                                            "ts": int((NOW - timedelta(seconds=ago)).timestamp())}, NOW)
+
+
+def get_summary(c, rng="1h"):
+    return c.get(f"/api/summary?dev=dw-sim-01&range={rng}").get_json()
+
+
+def test_summary_counts_a_warning_once_and_times_watch_to_danger(env):
+    d, bus, c = env
+    changes(d, (300, "NORMAL", "WATCH"), (280, "WATCH", "DANGER"), (260, "DANGER", "WATCH"),
+            (250, "WATCH", "DANGER"), (200, "DANGER", "NORMAL"),
+            (100, "NORMAL", "WATCH"), (90, "WATCH", "NORMAL"))
+    assert get_summary(c) == {"warnings": 2, "dangers": 1, "timed": 1, "lead_s": 20.0}
+
+
+def test_summary_jump_straight_to_danger_is_no_warning_time(env):
+    d, bus, c = env
+    changes(d, (300, "NORMAL", "WATCH"), (270, "WATCH", "DANGER"), (260, "DANGER", "NORMAL"),
+            (100, "NORMAL", "DANGER"))
+    assert get_summary(c) == {"warnings": 2, "dangers": 2, "timed": 2, "lead_s": 15.0}
+
+
+def test_summary_leaves_out_a_warning_with_a_missing_change(env):
+    d, bus, c = env
+    changes(d, (500, "WATCH", "DANGER"), (480, "DANGER", "NORMAL"),        # start of the Watch lost
+            (300, "NORMAL", "WATCH"), (200, "DANGER", "NORMAL"),           # the change to Danger lost
+            (100, "NORMAL", "WATCH"), (60, "NORMAL", "WATCH"), (50, "WATCH", "DANGER"))  # return to Normal lost
+    assert get_summary(c) == {"warnings": 4, "dangers": 3, "timed": 1, "lead_s": 10.0}
+
+
+def test_summary_follows_the_range_and_keeps_an_old_warning_still_going(env):
+    d, bus, c = env
+    changes(d, (20000, "NORMAL", "WATCH"), (19990, "WATCH", "NORMAL"),
+            (4000, "NORMAL", "WATCH"), (3000, "WATCH", "DANGER"))           # began before the last hour
+    assert get_summary(c) == {"warnings": 1, "dangers": 1, "timed": 1, "lead_s": 1000.0}
+    assert get_summary(c, "6h")["warnings"] == 2
+
+
+def test_summary_keeps_the_order_of_changes_in_the_same_second(env):
+    d, bus, c = env
+    changes(d, (100, "NORMAL", "WATCH"), (100, "WATCH", "DANGER"))
+    assert get_summary(c) == {"warnings": 1, "dangers": 1, "timed": 1, "lead_s": 0.0}
+
+
+def test_summary_without_events_and_bad_input(env):
+    d, bus, c = env
+    assert get_summary(c) == {"warnings": 0, "dangers": 0, "timed": 0, "lead_s": None}
+    assert c.get("/api/summary?dev=dw-sim-01&range=2h").status_code == 400
+    assert c.get("/api/summary?dev=a/b&range=1h").status_code == 400
