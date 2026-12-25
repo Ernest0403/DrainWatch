@@ -121,6 +121,7 @@ All timestamps are Unix seconds. `rise` (readings, events, history) and the `wat
 | `GET /api/devices` | `[{dev, site, online, last_seen, state, blocked, latest}]`, plus `thresholds` when the node reported them. `latest` includes `bm` (barrier mode) and `sil` (buzzer silenced, 0 or 1) when the node sends them |
 | `GET /api/history?dev=&range=1h\|6h\|24h\|7d` | Oldest first. 1 h is raw readings with `state`; 6 h, 24 h and 7 d are 1, 5 and 30 minute buckets with `state_i` (0 to 2) |
 | `GET /api/events?dev=&limit=` | Newest first, limit 1 to 200 |
+| `GET /api/summary?dev=&range=` | Warnings in the range: `warnings`, `dangers` (reached Danger), `timed` and `lead_s` (average seconds from Watch to Danger; 0 for a jump straight to Danger) |
 | `GET /api/stream` | Server-Sent Events `telemetry`, `event`, `status` for every node |
 | `POST /api/cmd` | `{dev, cmd, ...}`: 202 sent, 400 invalid, 503 when the broker is down |
 | `GET /healthz` | `{mongo, mqtt}`; 200 only when both are up |
@@ -134,6 +135,8 @@ Commands: `silence`, `test_alarm`, `barrier` (`mode` = `auto`, `open`, `close`),
 Both are rules on the cloud side. They never change the node's state, alarm or barrier.
 
 - **Time to Danger level** (page): remaining depth divided by the rise rate. Shown only in Watch and only when the rise is at least 0.03 cm/s, above the sensor noise of about 0.013 cm/s. It assumes the rise stays steady, and it lags a change in the pour or the rain because the rise is a 10 s slope.
+- **Reason line** (page): under the Watch or Danger banner, which rule the node's latest reading meets, checked with the thresholds the node reports.
+- **Summary tiles** (page): highest level, fastest rise, number of warnings and average warning time before Danger, for the range picked on the chart. A warning runs from leaving Normal to returning to Normal. The counts come from the stored state changes; a warning with a missing change is left out of the average.
 - **Possible blockage** (ingest): after rain, the rain sensor has been dry for `BLOCK_AFTER_S`, the level is at least 25% and has not fallen by 5% of the depth. The level used here is the median of the last 15 readings, because the sensor sometimes jumps for a reading or two; a real fall is therefore noticed about 8 s late, and the dry time is counted to match, so the warning appears about `BLOCK_AFTER_S` + 7 s after the rain stops. The warning clears when the level falls by 5% or below 25%. Replayed readings are ignored, and a gap of more than 60 s restarts the wait. Progress is kept in the `devices` row (`drain`), so it survives a restart. Ingest publishes `{"type": "blockage", "on": true|false, ...}` on the node's `event` topic, which puts it in the event log and on the page.
 
 ## MQTT topics
@@ -150,7 +153,7 @@ Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `
 ## Tests
 
 ```
-python -m pytest -q tests          # 83 tests
+python -m pytest -q tests          # 89 tests
 python tests/e2e_pipeline.py       # ingest + fake nodes on a Python test broker; prints ALL PASS
 python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
 ```
@@ -170,7 +173,7 @@ docker exec dw-mosquitto mosquitto_pub -h 127.0.0.1 -r -n -t drainwatch/<dev>/st
 ## Known limitations
 
 - A possible blockage is a hint, not proof: standing water, a high tide or a rain sensor that dries slowly can cause a false or late warning.
-- A state change that happens while the node is offline is not sent afterwards: it is missing from the event log. The charts are still right, because every buffered reading carries its state.
+- A state change that happens while the node is offline is not sent afterwards: it is missing from the event log and from the warning summary. The charts are still right, because every buffered reading carries its state.
 - The simulator's `--offline-at` pauses publishing but stays connected, so no offline status is sent; only `--crash-at` or killing the process shows the node offline.
 - A hard-killed node shows offline within seconds on one machine, but a silent network drop takes about 1.5 times the node's keepalive (about 51 s measured with a 30 s keepalive).
 - Thresholds saved with `set_thresholds` live in the node's flash and survive uploading new firmware. The page shows them once the node has connected (it reports them in its status message); until then, and with older firmware, the form shows the defaults (50%, 80%, 0.0083 and 0.5 cm/s).

@@ -19,6 +19,7 @@
   <div class="wrap">
     <h1 id="stateWord">Normal</h1>
     <p id="stateLine">Loading readings&hellip;</p>
+    <p id="stateReason" hidden></p>
     <div class="meta"><span id="barrierTxt">Barrier: open</span><span id="sinceTxt"></span><span id="alarmTxt">Local alarm: off</span></div>
   </div>
 </section>
@@ -40,6 +41,12 @@
       <div class="seg" role="group" aria-label="Time range">
         <button data-r="1h" aria-pressed="true">1 h</button><button data-r="6h" aria-pressed="false">6 h</button><button data-r="24h" aria-pressed="false">24 h</button><button data-r="7d" aria-pressed="false">7 d</button>
       </div>
+    </div>
+    <div class="kpis sum" role="group" aria-label="Summary of the selected time range">
+      <div class="kpi"><div class="l">Highest level</div><div class="v" id="sLvl">&ndash;</div><div class="s" id="sLvlS">&ndash;</div></div>
+      <div class="kpi"><div class="l">Fastest rise</div><div class="v" id="sRise">&ndash;</div><div class="s" id="sRiseS">&ndash;</div></div>
+      <div class="kpi"><div class="l">Warnings</div><div class="v" id="sWarn">&ndash;</div><div class="s" id="sWarnS">&ndash;</div></div>
+      <div class="kpi"><div class="l">Warning time before Danger</div><div class="v" id="sLead">&ndash;</div><div class="s" id="sLeadS">&ndash;</div></div>
     </div>
     <div class="chartbox"><canvas id="lvl" aria-label="Water level over time with Watch and Danger thresholds"></canvas></div>
     <p class="note">Dashed lines: Watch and Danger thresholds. Shading: time the node spent in Watch (amber) or Danger (red). Hollow dots: readings back-filled after a Wi-Fi drop.</p>
