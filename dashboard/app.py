@@ -83,6 +83,13 @@ def create_app(db, bus):
             return jsonify(error="bad dev or range"), 400
         return jsonify(hist.history(db, dev, rng))
 
+    @app.get("/api/summary")
+    def summary_route():
+        dev, rng = request.args.get("dev", ""), request.args.get("range", "1h")
+        if not DEV_RE.match(dev) or rng not in hist.RANGES:
+            return jsonify(error="bad dev or range"), 400
+        return jsonify(hist.summary(db, dev, rng))
+
     @app.get("/api/events")
     def events():
         dev = request.args.get("dev", "")

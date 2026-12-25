@@ -20,6 +20,8 @@ const S = [];                 // readings received so far: the latest one drives
 let hist = [];                 // chart data for the currently selected range
 const E = [];                  // event log, newest first
 let range = '1h';
+let summary = null;           // warning counts for the selected range, from /api/summary
+let sumTimer = null;          // reloads them shortly after a state change
 let curState = 0, stateSince = 0;
 let silenced = false, barrierMode = 'auto';
 let online = true;
@@ -46,6 +48,24 @@ function etaDanger(r) {
 }
 const fmtEta = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`;
 
+/* Why the node is in Watch or Danger: its own rules (evaluateState in the firmware) applied to its reading.
+   If none of them holds any more, the node is waiting 2 s before it steps down. */
+function reasonFor(r) {
+  if (r.state === 0) return '';
+  const why = [];
+  if (r.state === 2) {
+    if (r.lvl_pct >= cfg.dangerPct) why.push(`water is at or above the Danger level (${cfg.dangerPct}%)`);
+    if (r.rise >= cfg.dangerRise) why.push(`water is rising at ${cfg.dangerRise} cm/s or faster`);
+  } else if (r.lvl_pct >= cfg.watchPct) {
+    why.push(`water is at or above the Watch level (${cfg.watchPct}%)`);
+  } else if (r.rain) {
+    const wet = r.soil != null && r.soil >= cfg.soilSat;
+    const limit = wet ? Math.round(cfg.watchRise * 5000) / 10000 : cfg.watchRise;   // halved on saturated ground
+    if (r.rise >= limit) why.push(`raining and water rising at ${limit} cm/s or faster${wet ? ' (lower limit: the ground is saturated)' : ''}`);
+  }
+  return `Reason: ${why.length ? why.join(', and ') : 'the reading is back below the limit, waiting to confirm'}.`;
+}
+
 /* colours resolved from CSS so the canvas follows the theme */
 const probe = $('probe');
 const css = v => { probe.style.color = `var(${v})`; return getComputedStyle(probe).color; };
@@ -70,6 +90,11 @@ function liveSource(devCfg) {
       es.onopen = () => on.reconnected?.();
     },
     history: r => fetch(`/api/history?${q}&range=${r}`).then(r2 => r2.json()).then(a => a.map(ms)),
+    async summary(r) {
+      const res = await fetch(`/api/summary?${q}&range=${r}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
     events: n => fetch(`/api/events?${q}&limit=${n}`).then(r => r.json()).then(a => a.map(ms)),
     async device() {                                              // this node's row from /api/devices, or null
       const d = (await fetch('/api/devices').then(r => r.json())).find(x => x.dev === devCfg.dev);
@@ -163,6 +188,8 @@ function renderBanner(r) {
     : r.state === 1 ? `Water at ${pct}% and ${rise >= 0 ? 'rising' : 'falling'} ${Math.abs(rise).toFixed(4)} cm/s${r.rain ? ' while raining' : ''}. ${eta !== null ? `Danger level in about ${fmtEta(eta)}. ` : ''}Be ready to move vehicles.`
     : `Water at ${pct}% of drain depth. ${$('blockBox').hidden ? 'No flood risk.' : 'It is not going down after the rain.'}`;
   const closed = barrierMode === 'close' || (barrierMode === 'auto' && r.state === 2);
+  $('stateReason').textContent = reasonFor(r);
+  $('stateReason').hidden = r.state === 0;
   $('barrierTxt').textContent = `Barrier: ${closed ? 'closed' : 'open'}${barrierMode === 'auto' ? ' (auto)' : ' (manual)'}`;
   $('alarmTxt').textContent = r.state === 0 ? 'Local alarm: off' : silenced ? 'Local alarm: silenced' : r.state === 2 ? 'Local alarm: beeping fast' : 'Local alarm: beeping once a second';
   $('sinceTxt').textContent = `${NAMES[r.state]} since ${fmtT.format(stateSince || r.ts)}`;
@@ -195,6 +222,34 @@ function renderCharts() {
   riseChart.data.datasets[0].data = hist.map(p => ({ x: p.ts, y: p.rise }));
   riseChart.data.datasets[1].data = [{ x: xmin, y: cfg.watchRise }, { x: xmax, y: cfg.watchRise }];
   lvlChart.update('none'); riseChart.update('none');
+}
+/* The tiles above the level chart: the two peaks come from the chart's own rows, the warnings from the server */
+function peak(key) {
+  let best = null;
+  for (const p of hist) if (!best || key(p) > key(best)) best = p;
+  return best;
+}
+const when = ts => `at ${(range === '7d' ? fmtD : fmtT).format(ts)}`;
+function renderSummary() {
+  const level = p => p.lvl_max ?? p.lvl_pct;                   // buckets carry their highest reading
+  const top = peak(level), fast = peak(p => p.rise);
+  $('sLvl').textContent = top ? `${level(top).toFixed(0)}%` : '–';
+  $('sLvlS').textContent = top ? `${(level(top) / 100 * CONFIG.depthCm).toFixed(1)} cm, ${when(top.ts)}` : 'No readings';
+  $('sRise').textContent = fast ? sign(fast.rise) : '–';
+  if (fast) $('sRise').append(Object.assign(document.createElement('small'), { textContent: ' cm/s' }));
+  $('sRiseS').textContent = fast ? when(fast.ts) : 'No readings';
+  const s = summary;
+  $('sWarn').textContent = s ? s.warnings : '–';
+  $('sWarnS').textContent = !s ? '–' : !s.warnings ? 'No Watch or Danger' : s.dangers ? `${s.dangers} reached Danger` : 'None reached Danger';
+  $('sLead').textContent = s && s.lead_s != null ? `${s.lead_s < 90 ? `${Math.round(s.lead_s)} s` : `${Math.round(s.lead_s / 60)} min`}` : '–';
+  $('sLeadS').textContent = !s ? '–' : s.timed ? (s.timed > 1 ? `Watch to Danger, average of ${s.timed}` : 'From Watch to Danger') : s.dangers ? 'Some changes were not received' : 'No Danger in this range';
+}
+async function loadSummary() {
+  const r = range;
+  try {
+    const s = await source.summary(r);
+    if (r === range) { summary = s; renderSummary(); }        // the range may have changed while waiting
+  } catch { /* keep the figures already shown */ }
 }
 function logLabel(ev) {
   if (ev.type === 'state') {
@@ -232,6 +287,7 @@ function renderLog() {
 function render() {
   if (S.length) renderBanner(S[S.length - 1]);
   renderCharts();
+  renderSummary();
   renderLog();
 }
 
@@ -326,6 +382,8 @@ const handlers = {
     E.unshift(ev);
     if (ev.type === 'cmd_ack') settleCommand(ev);
     if (ev.type === 'blockage') setBlocked(ev.on);
+    // the server may still be storing this change, so ask a moment later
+    if (ev.type === 'state') { clearTimeout(sumTimer); sumTimer = setTimeout(loadSummary, 1500); }
     render();
   },
   status(isOnline, thr) { setOnline(isOnline); if (thr) applyThr(thr); else render(); },
@@ -357,12 +415,15 @@ async function reloadAll() {
   const evs = await source.events(50);
   E.length = 0; E.push(...evs);
   render();
+  loadSummary();
 }
 function setRange(r) {
   range = r;
   clearInterval(rangeTimer); rangeTimer = null;
   if (range !== '1h') rangeTimer = setInterval(async () => { hist = await loadHistory(range); render(); }, 60000);
   loadHistory(range).then(h => { hist = h; render(); });
+  summary = null;               // don't show the last range's figures under this one
+  loadSummary();
 }
 
 function applyConfig() {
@@ -378,6 +439,8 @@ async function liveStartup() {
   E.push(...(await source.events(50)));
   render();
   source.start(handlers);
+  loadSummary();
+  setInterval(loadSummary, 60000);          // the range slides even when nothing changes
 }
 
 applyConfig();
