@@ -19,14 +19,16 @@ Mosquitto ──> ingest.py ──> MongoDB ──> Flask API (history, events, 
 | 1. Data pipeline | Fake node, MQTT, ingest, MongoDB (replays, duplicates, unsynced clock, crashed node) | Done |
 | 2. Dashboard API | Flask routes, MQTT bus, history buckets, commands | Done |
 | 3. Frontend on live data | Page runs against the simulator | Done |
-| 4. Deployment | Everything on the Google Cloud VM | Not started |
-| 5. Real node | Real firmware messages accepted | Not started |
+| 4. Deployment | Everything on the Google Cloud VM | Done |
+| 5. Real node | Real firmware messages accepted | Done |
 
 No security yet by design: no TLS, logins, broker auth or Nginx. Plain HTTP on port 5000, anonymous MQTT.
 
 ## Repo layout
 
 ```
+ArduinoCode/DrainWatch/  node firmware (DrainWatch.ino)
+deploy/                  systemd units and Mosquitto config for the VM
 cloud/
   mongo/init.js          indexes and the 30-day TTL
   mongo/seed.py          7 days of fake readings for history tests
@@ -40,9 +42,151 @@ tests/                   pytest suite and two end-to-end scripts
 extract_appendix.py      helper that wrote the phase code from the briefs
 ```
 
-## Setup
+## Dependencies
 
-Python 3.11 or newer.
+| Where | What |
+| --- | --- |
+| Node | Arduino IDE, the **esp32** board package by Espressif Systems (3.x), and the libraries **PubSubClient**, **ArduinoJson** (7 or newer), **DHT sensor library** and **Adafruit Unified Sensor** |
+| Cloud and dashboard | Python 3.11 or newer, the packages in `cloud/ingest/requirements.txt` and `dashboard/requirements.txt`, Mosquitto, MongoDB |
+| Tests | the packages in `requirements-dev.txt` |
+
+The dashboard uses Chart.js, which is included in `dashboard/static/vendor/`.
+
+Setting up the whole system takes three steps: [wire and flash the node](#node-setup), [set up the Google Cloud VM](#vm-setup), and open `http://<VM IP>:5000`. The VM comes first, because the node needs its IP address. To try the software without hardware or a VM, use the [local setup](#local-setup).
+
+## Node setup
+
+### Parts
+
+| Part | Qty | Used for |
+| --- | --- | --- |
+| Cytron Maker Feather AIoT S3 and USB-C cable | 1 | Controller, Wi-Fi, onboard buzzer |
+| Water level sensor (HW-038, analog) | 1 | Water level, over the length of its traces (about 4 cm) |
+| Rain sensor (plate and board) | 1 | Rain and intensity |
+| Soil moisture sensor | 1 | Ground saturation |
+| DHT11 | 1 | Temperature and humidity |
+| SG90 servo | 1 | Road barrier |
+| LEDs: red, yellow, green | 1 each | Danger, Watch and Normal lights |
+| 220 Ω resistor | 3 | One per LED |
+| 10 kΩ resistor | 1 | DHT pull-up, if the module has none |
+| Breadboard and jumper wires | 1 set | Wiring |
+
+### Wiring
+
+Wire with USB unplugged. The ESP32-S3 pins take only 3.3 V. The names printed on the board differ from the GPIO numbers for some pins.
+
+| Part | Pin on the part | Connect to |
+| --- | --- | --- |
+| Water level sensor | `+` | GPIO9, printed A1 (powered only while reading, to slow corrosion) |
+| | `-` | GND |
+| | `S` | GPIO10, printed A0 |
+| Rain sensor | VCC, GND | 3V3, GND |
+| | DO | GPIO4, printed A4 |
+| | AO | GPIO7, printed A5 |
+| Soil moisture sensor | VCC, GND | 3V3, GND |
+| | AO | GPIO6, printed A2 |
+| DHT11 | VCC, GND | 3V3, GND |
+| | DATA | GPIO42, printed SDA |
+| SG90 servo | orange (signal) | GPIO5, printed A3 |
+| | red, brown | 5 V (VUSB), GND |
+| LEDs | long leg, through 220 Ω | red GPIO38, yellow GPIO39, green GPIO40 |
+| Buzzer | onboard (GPIO12) | nothing to wire; set the board's PIEZO switch to ON |
+
+### Flash the firmware
+
+1. In the Arduino IDE, install the board package and libraries listed under [Dependencies](#dependencies).
+2. Under Tools, pick **Cytron Maker Feather AIoT S3** (or ESP32S3 Dev Module) with PSRAM enabled and USB CDC On Boot enabled.
+3. Fill in the configuration block at the top of `ArduinoCode/DrainWatch/DrainWatch.ino`. Git tracks this file, so do not commit a real Wi-Fi password.
+
+| Setting | Value |
+| --- | --- |
+| `WIFI_SSID`, `WIFI_PASS` | A 2.4 GHz network that allows port 1883 (the ESP32-S3 has no 5 GHz) |
+| `MQTT_HOST`, `MQTT_PORT` | The VM's static IP, `1883` |
+| `DEVICE_ID`, `SITE_ID` | For example `dw-node-01`, `drain-a`; each node needs its own ID |
+| `DRAIN_DEPTH_CM` | Depth that counts as 100%, at most the sensor's trace length (4) |
+| `LEVEL_DRY`, `LEVEL_FULL` | Raw readings when dry and when full |
+| `SOIL_DRY`, `SOIL_WET` | Raw readings with the soil probe in air and in water |
+
+4. Upload, then open the Serial Monitor at 115200 baud. It should show Wi-Fi connected, NTP started, MQTT connected, then a `Telemetry [MQTT OK]` line every second (every 0.5 s in Watch or Danger).
+
+To check the level sensor, it should read 0% when dry and about 25% with 1 cm of water. The default thresholds are Watch at 50% level or 0.0083 cm/s rise while raining (0.0042 if the soil is at least 80% wet), and Danger at 80% level or 0.5 cm/s. They can be changed from the dashboard without flashing again. Sensor noise can exceed the default Watch rise, so for the 4 cm model we test with 0.1 cm/s.
+
+## VM setup
+
+One Compute Engine VM runs everything. There is no security (see [Known limitations](#known-limitations)), so anyone who knows the address can read the data and send commands.
+
+### 1. VM, static IP and firewall
+
+In the Google Cloud Console, create a VM instance:
+
+- Machine configuration: keep the default, `e2-medium`. Ours is in zone `us-central1-c`.
+- Operating system: Ubuntu, version **Ubuntu 26.04 LTS Minimal** (x86/64, amd64), disk size 20 GB.
+- External IPv4 address: **Reserve static external IP address**, name it `drainwatch-ip`.
+
+Then create two firewall rules for all instances, with source `0.0.0.0/0`:
+
+| Name | Allows |
+| --- | --- |
+| `allow-mqtt-1883` | TCP 1883 |
+| `allow-dashboard-5000` | TCP 5000 |
+
+Note the static IP, then open SSH-in-browser on the VM for the next steps.
+
+### 2. Mosquitto and MongoDB
+
+```
+sudo apt-get update && sudo apt-get upgrade -y
+sudo apt-get install -y mosquitto mosquitto-clients gnupg curl python3-venv git
+curl -fsSL https://pgp.mongodb.com/server-9.asc | sudo gpg -o /usr/share/keyrings/mongodb-server-9.gpg --dearmor
+echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-9.gpg ] https://repo.mongodb.org/apt/ubuntu resolute/mongodb-org/9.0 multiverse" \
+  | sudo tee /etc/apt/sources.list.d/mongodb-org-9.0.list
+sudo apt-get update && sudo apt-get install -y mongodb-org
+sudo systemctl enable --now mongod
+```
+
+MongoDB listens on `127.0.0.1` only, so it needs no users and no firewall rule.
+
+### 3. Code and services
+
+```
+sudo mkdir -p /opt/drainwatch && sudo chown $USER /opt/drainwatch
+git clone https://github.com/Ernest0403/DrainWatch.git /opt/drainwatch
+cd /opt/drainwatch
+python3 -m venv venv && venv/bin/pip install -r cloud/ingest/requirements.txt -r dashboard/requirements.txt
+mongosh cloud/mongo/init.js
+
+# declare port 1883 once, in conf.d only, or Mosquitto refuses to start
+sudo sed -i.bak -E 's/^(listener|allow_anonymous)/# moved to conf.d: \1/' /etc/mosquitto/mosquitto.conf
+sudo cp deploy/mosquitto-drainwatch.conf /etc/mosquitto/conf.d/drainwatch.conf
+sudo systemctl restart mosquitto
+
+sudo cp deploy/drainwatch-*.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now drainwatch-ingest drainwatch-dashboard
+```
+
+The ingest unit sets `BLOCK_AFTER_S=30`, which suits the 4 cm model. Remove that line on a real drain to use the default of 600 s. For a shorter wait in a demo, override it without editing the unit:
+
+```
+sudo mkdir -p /etc/systemd/system/drainwatch-ingest.service.d
+printf '[Service]\nEnvironment=BLOCK_AFTER_S=10\n' | sudo tee /etc/systemd/system/drainwatch-ingest.service.d/demo.conf
+sudo systemctl daemon-reload && sudo systemctl restart drainwatch-ingest
+```
+
+### 4. Check
+
+```
+systemctl is-active mosquitto mongod drainwatch-ingest drainwatch-dashboard   # active four times
+curl -s localhost:5000/healthz                                               # mongo and mqtt both true
+journalctl -u drainwatch-ingest -f                                           # logs
+```
+
+Then open `http://<VM IP>:5000`. Before the node is flashed, the simulator can test the VM from a laptop: `python cloud/sim/simulator.py --host <VM IP> --speed 10`, then open `http://<VM IP>:5000/?dev=dw-sim-01`.
+
+To update the VM later: `cd /opt/drainwatch && git pull && sudo systemctl restart drainwatch-ingest drainwatch-dashboard`.
+
+## Local setup
+
+For development and testing on one machine. Python 3.11 or newer.
 
 ```
 python -m venv venv
@@ -173,9 +317,11 @@ docker exec dw-mosquitto mosquitto_pub -h 127.0.0.1 -r -n -t drainwatch/<dev>/st
 ## Known limitations
 
 - A possible blockage is a hint, not proof: standing water, a high tide or a rain sensor that dries slowly can cause a false or late warning.
+- The node sends telemetry with MQTT QoS 0 and only starts keeping readings once it notices the connection has dropped. Readings sent just before that can be lost.
+- Only readings are deleted after 30 days. Events are kept until removed by hand.
 - A state change that happens while the node is offline is not sent afterwards: it is missing from the event log and from the warning summary. The charts are still right, because every buffered reading carries its state.
 - The simulator's `--offline-at` pauses publishing but stays connected, so no offline status is sent; only `--crash-at` or killing the process shows the node offline.
 - A hard-killed node shows offline within seconds on one machine, but a silent network drop takes about 1.5 times the node's keepalive (about 51 s measured with a 30 s keepalive).
 - Thresholds saved with `set_thresholds` live in the node's flash and survive uploading new firmware. The page shows them once the node has connected (it reports them in its status message); until then, and with older firmware, the form shows the defaults (50%, 80%, 0.0083 and 0.5 cm/s).
 - Retained status messages survive on the broker. Old test devices can reappear after an ingest restart until their retained message is cleared (last command above).
-- `gunicorn -w 1` is verified only by reasoning and by the Flask dev server so far; it gets tested on the Linux VM in Phase 4.
+- The dashboard runs as one gunicorn worker with 16 threads, and each open page holds one thread, so about 15 pages can be open at once.
