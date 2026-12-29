@@ -3,7 +3,7 @@
 CPC357 group project (SDG 11). A flash-flood early-warning node for monsoon drains. An ESP32-S3 node measures water level, rise rate, rain, soil saturation, temperature and humidity, and publishes JSON over MQTT. The cloud side stores the readings, serves a live dashboard, estimates the time until the Danger level and warns of a possible blocked drain.
 
 ```
-node (ESP32-S3 or simulator)
+node (ESP32-S3)
    |  MQTT  drainwatch/<dev>/telemetry | event | status      cmd (dashboard -> node)
    v
 Mosquitto ──> ingest.py ──> MongoDB ──> Flask API (history, events, devices)
@@ -16,9 +16,9 @@ Mosquitto ──> ingest.py ──> MongoDB ──> Flask API (history, events, 
 | Phase | What | State |
 | --- | --- | --- |
 | Frontend | Dashboard page (HTML, CSS, JS, Chart.js) | Done |
-| 1. Data pipeline | Fake node, MQTT, ingest, MongoDB (replays, duplicates, unsynced clock, crashed node) | Done |
+| 1. Data pipeline | MQTT, ingest, MongoDB (handles replays, duplicates, an unsynced clock and a crashed node) | Done |
 | 2. Dashboard API | Flask routes, MQTT bus, history buckets, commands | Done |
-| 3. Frontend on live data | Page runs against the simulator | Done |
+| 3. Frontend on live data | Page shows live readings, events and node status | Done |
 | 4. Deployment | Everything on the Google Cloud VM | Done |
 | 5. Real node | Real firmware messages accepted | Done |
 
@@ -31,15 +31,11 @@ ArduinoCode/DrainWatch/  node firmware (DrainWatch.ino)
 deploy/                  systemd units and Mosquitto config for the VM
 cloud/
   mongo/init.js          indexes and the 30-day TTL
-  mongo/seed.py          7 days of fake readings for history tests
   ingest/ingest.py       MQTT subscriber, writes MongoDB
   ingest/logic.py        validation and database writes (no MQTT)
-  sim/simulator.py       fake node
 dashboard/
   app.py  bus.py  history.py  wsgi.py    Flask API, MQTT bus, history queries, entry point
   templates/index.html  static/          the page (app.js, style.css, vendor/chart.umd.js)
-tests/                   pytest suite and two end-to-end scripts
-extract_appendix.py      helper that wrote the phase code from the briefs
 ```
 
 ## Dependencies
@@ -48,11 +44,10 @@ extract_appendix.py      helper that wrote the phase code from the briefs
 | --- | --- |
 | Node | Arduino IDE, the **esp32** board package by Espressif Systems (3.x), and the libraries **PubSubClient**, **ArduinoJson** (7 or newer), **DHT sensor library** and **Adafruit Unified Sensor** |
 | Cloud and dashboard | Python 3.11 or newer, the packages in `cloud/ingest/requirements.txt` and `dashboard/requirements.txt`, Mosquitto, MongoDB |
-| Tests | the packages in `requirements-dev.txt` |
 
 The dashboard uses Chart.js, which is included in `dashboard/static/vendor/`.
 
-Setting up the whole system takes three steps: [wire and flash the node](#node-setup), [set up the Google Cloud VM](#vm-setup), and open `http://<VM IP>:5000`. The VM comes first, because the node needs its IP address. To try the software without hardware or a VM, use the [local setup](#local-setup).
+Setting up the whole system takes three steps: [wire and flash the node](#node-setup), [set up the Google Cloud VM](#vm-setup), and open `http://<VM IP>:5000`. The VM comes first, because the node needs its IP address. To run the cloud software on your own computer instead of a VM, use the [local setup](#local-setup).
 
 ## Node setup
 
@@ -109,7 +104,7 @@ Wire with USB unplugged. The ESP32-S3 pins take only 3.3 V. The names printed on
 
 4. Upload, then open the Serial Monitor at 115200 baud. It should show Wi-Fi connected, NTP started, MQTT connected, then a `Telemetry [MQTT OK]` line every second (every 0.5 s in Watch or Danger).
 
-To check the level sensor, it should read 0% when dry and about 25% with 1 cm of water. The default thresholds are Watch at 50% level or 0.0083 cm/s rise while raining (0.0042 if the soil is at least 80% wet), and Danger at 80% level or 0.5 cm/s. They can be changed from the dashboard without flashing again. Sensor noise can exceed the default Watch rise, so for the 4 cm model we test with 0.1 cm/s.
+To check the level sensor, it should read 0% when dry and about 25% with 1 cm of water. The default thresholds are Watch at 50% level or 0.0083 cm/s rise while raining (0.0042 if the soil is at least 80% wet), and Danger at 80% level or 0.5 cm/s. They can be changed from the dashboard without flashing again. Sensor noise can exceed the default Watch rise, so for the 4 cm model we use 0.1 cm/s.
 
 ## VM setup
 
@@ -180,18 +175,18 @@ curl -s localhost:5000/healthz                                               # m
 journalctl -u drainwatch-ingest -f                                           # logs
 ```
 
-Then open `http://<VM IP>:5000`. Before the node is flashed, the simulator can test the VM from a laptop: `python cloud/sim/simulator.py --host <VM IP> --speed 10`, then open `http://<VM IP>:5000/?dev=dw-sim-01`.
+Then open `http://<VM IP>:5000`.
 
 To update the VM later: `cd /opt/drainwatch && git pull && sudo systemctl restart drainwatch-ingest drainwatch-dashboard`.
 
 ## Local setup
 
-For development and testing on one machine. Python 3.11 or newer.
+To run the cloud software on one computer instead of the VM. Python 3.11 or newer.
 
 ```
 python -m venv venv
 source venv/Scripts/activate          # Git Bash on Windows; on Linux: . venv/bin/activate
-pip install -r cloud/ingest/requirements.txt -r dashboard/requirements.txt -r requirements-dev.txt
+pip install -r cloud/ingest/requirements.txt -r dashboard/requirements.txt
 ```
 
 You also need a MongoDB on `127.0.0.1:27017` and a Mosquitto broker on `127.0.0.1:1883`. Docker is the easiest way:
@@ -201,7 +196,7 @@ docker run -d --name dw-mongo -p 127.0.0.1:27017:27017 mongo:7
 docker exec -i dw-mongo mongosh drainwatch < cloud/mongo/init.js        # indexes, safe to repeat
 
 # mosquitto.conf contains two lines:  listener 1883 0.0.0.0  and  allow_anonymous true
-docker run -d --name dw-mosquitto -p 127.0.0.1:1883:1883 \
+docker run -d --name dw-mosquitto -p 1883:1883 \
   -v /absolute/path/to/mosquitto.conf:/mosquitto/config/mosquitto.conf eclipse-mosquitto:2
 ```
 
@@ -209,15 +204,16 @@ Later: `docker start dw-mongo dw-mosquitto`, `docker stop ...`, `docker logs dw-
 
 ## Running the dashboard (full local stack)
 
-Mosquitto, MongoDB, ingest, a simulated node and the Flask app, all on your machine. With the containers running, use three terminals from the repo root (venv active):
+Mosquitto, MongoDB, ingest and the Flask app, all on your machine, with the real node sending the readings. In the firmware, set `MQTT_HOST` to your computer's IP address. The node and the computer must be on the same network, and the computer's firewall must allow port 1883.
+
+With the containers running, use two terminals from the repo root (venv active):
 
 ```
 python cloud/ingest/ingest.py
-python cloud/sim/simulator.py --dev dw-sim-01 --speed 10
 cd dashboard && MQTT_HOST=127.0.0.1 python -c "from wsgi import app; app.run(host='127.0.0.1', port=5000, threaded=True)"
 ```
 
-Open **`http://localhost:5000/?dev=dw-sim-01`**. The default device is `dw-node-01`, so the `?dev=` is needed for the simulator, or set `DW_DEV`.
+Open **`http://localhost:5000`**. The page shows `dw-node-01` by default. For another node, add `?dev=<id>` to the address or set `DW_DEV`.
 
 On Linux use gunicorn instead of the last command. It must run with **one worker**, because the process holds a single MQTT client that fans messages out to every browser:
 
@@ -226,25 +222,6 @@ cd dashboard && MQTT_HOST=127.0.0.1 gunicorn -w 1 -k gthread --threads 16 -b 127
 ```
 
 Gunicorn cannot run on Windows (it needs `fcntl`), so the Flask dev server above is the local substitute.
-
-For long history ranges, load 7 days of data and open `/?dev=dw-seed-01`:
-
-```
-python cloud/mongo/seed.py            # 10,080 readings; re-running adds more
-```
-
-## Simulator options
-
-`python cloud/sim/simulator.py --dev <id> [options]`. Each running node needs its own `--dev`; two clients with the same ID kick each other off the broker.
-
-| Option | Effect |
-| --- | --- |
-| `--speed 10` | Run the storm 10 times faster (default 1, a 20 minute storm) |
-| `--offline-at 20 --offline-for 15` | Pause publishing for 15 s, then replay the gap with `buf: 1` (drawn as hollow points) |
-| `--dup-rate 0.3` | Publish 30% of readings twice; ingest must drop the copies |
-| `--ts0` | Send `ts = 0`, like a node whose clock has not synced; ingest substitutes server time |
-| `--blocked` | The water stops falling at 60% after each storm; ingest reports a possible blockage once `BLOCK_AFTER_S` has passed |
-| `--crash-at 10` | Die without a clean disconnect; the broker's last will marks the node offline |
 
 ## Environment variables
 
@@ -294,16 +271,6 @@ Both are rules on the cloud side. They never change the node's state, alarm or b
 
 Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `ts` before 2020 or more than 5 minutes ahead is stored with server time. Readings are deleted after 30 days.
 
-## Tests
-
-```
-python -m pytest -q tests          # 89 tests
-python tests/e2e_pipeline.py       # ingest + fake nodes on a Python test broker; prints ALL PASS
-python tests/e2e_local.py          # same plus the API and the MQTT bus; prints ALL PASS
-```
-
-The end-to-end scripts need no Docker; they use `amqtt` and `mongomock`.
-
 ## Handy while developing
 
 ```
@@ -320,8 +287,7 @@ docker exec dw-mosquitto mosquitto_pub -h 127.0.0.1 -r -n -t drainwatch/<dev>/st
 - The node sends telemetry with MQTT QoS 0 and only starts keeping readings once it notices the connection has dropped. Readings sent just before that can be lost.
 - Only readings are deleted after 30 days. Events are kept until removed by hand.
 - A state change that happens while the node is offline is not sent afterwards: it is missing from the event log and from the warning summary. The charts are still right, because every buffered reading carries its state.
-- The simulator's `--offline-at` pauses publishing but stays connected, so no offline status is sent; only `--crash-at` or killing the process shows the node offline.
 - A hard-killed node shows offline within seconds on one machine, but a silent network drop takes about 1.5 times the node's keepalive (about 51 s measured with a 30 s keepalive).
 - Thresholds saved with `set_thresholds` live in the node's flash and survive uploading new firmware. The page shows them once the node has connected (it reports them in its status message); until then, and with older firmware, the form shows the defaults (50%, 80%, 0.0083 and 0.5 cm/s).
-- Retained status messages survive on the broker. Old test devices can reappear after an ingest restart until their retained message is cleared (last command above).
+- Retained status messages survive on the broker. Old devices can reappear after an ingest restart until their retained message is cleared (last command above).
 - The dashboard runs as one gunicorn worker with 16 threads, and each open page holds one thread, so about 15 pages can be open at once.
