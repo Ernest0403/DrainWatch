@@ -45,10 +45,10 @@
 #define SERVO_CLOSED_DEG  105
 #define SERVO_STEP_DEG    3    // 3 deg every 20 ms -> 90 deg in 0.6 s (low current spike)
 
-// ---- Calibration (HW-038: ~600 dry, ~1200 yellow, ~1500 red) ----
+// ---- Calibration (HW-038: ~600 dry, ~1200 full) ----
 #define DRAIN_DEPTH_CM  4.0f
 #define LEVEL_DRY       600    // Raw ADC when dry (0%)
-#define LEVEL_FULL      1600   // Raw ADC just above full (1500 = 90%)
+#define LEVEL_FULL      1200   // Raw ADC at full level (100%)
 #define SOIL_DRY        4095   // Raw ADC reading in air
 #define SOIL_WET        2170   // Raw ADC reading in water
 #define RAIN_HEAVY_ADC  1800   // Below this ADC value = heavy rain
