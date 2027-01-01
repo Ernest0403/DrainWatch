@@ -31,11 +31,14 @@ ArduinoCode/DrainWatch/  node firmware (DrainWatch.ino)
 deploy/                  systemd units and Mosquitto config for the VM
 cloud/
   mongo/init.js          indexes and the 30-day TTL
+  mongo/seed.py          fills MongoDB with 7 days of sample readings (local testing)
   ingest/ingest.py       MQTT subscriber, writes MongoDB
   ingest/logic.py        validation and database writes (no MQTT)
+  sim/simulator.py       a fake node (dw-sim-01) for testing the cloud without hardware
 dashboard/
   app.py  bus.py  history.py  wsgi.py    Flask API, MQTT bus, history queries, entry point
   templates/index.html  static/          the page (app.js, style.css, vendor/chart.umd.js)
+mosquitto.conf           broker config for the local Docker setup
 ```
 
 ## Dependencies
@@ -105,6 +108,35 @@ Wire with USB unplugged. The ESP32-S3 pins take only 3.3 V. The names printed on
 4. Upload, then open the Serial Monitor at 115200 baud. It should show Wi-Fi connected, NTP started, MQTT connected, then a `Telemetry [MQTT OK]` line every second (every 0.5 s in Watch or Danger).
 
 To check the level sensor, it should read 0% when dry and about 25% with 1 cm of water. The default thresholds are Watch at 50% level or 0.0083 cm/s rise while raining (0.0042 if the soil is at least 80% wet), and Danger at 80% level or 0.5 cm/s. They can be changed from the dashboard without flashing again. Sensor noise can exceed the default Watch rise, so for the 4 cm model we use 0.1 cm/s.
+
+## How the firmware works
+
+`DrainWatch.ino` runs one loop. Each task has its own timer, so the alarm keeps working while the node is offline.
+
+| When | Task |
+| --- | --- |
+| Every 250 ms | Read rain, soil and level, work out the rise rate, choose the state |
+| Every 20 ms | Drive the LEDs, buzzer and servo |
+| Every 1 s (0.5 s in Watch and Danger) | Send a reading, or buffer it while offline |
+| Every 5 s | Read the DHT11 |
+| Every 5 s while offline | Retry Wi-Fi (at most every 15 s), then MQTT |
+| Every loop | Reset the watchdog, keep MQTT alive, send up to 10 buffered readings |
+
+**State.** The node chooses the state itself and never waits for the cloud. It moves up at once, but moves down only after the lower state has held for 2 s, so the alarm does not flicker near a limit.
+
+| State | Starts when (default limits) | LED | Buzzer | Barrier in `auto` |
+| --- | --- | --- | --- | --- |
+| Normal | No rule below is met | Green, steady | Off | Open |
+| Watch | Level at least 50%, or raining and rising at 0.0083 cm/s or more (half of that if the soil is at least 80% wet) | Yellow, blinks once a second | Beeps with the LED | Open |
+| Danger | Level at least 80%, or rising at 0.5 cm/s or more | Red, blinks about 3 times a second | Beeps with the LED | Closed |
+
+`silence` lasts until the next change of state or a `test_alarm`. `test_alarm` runs the Danger outputs for 5 s without changing the state. The servo moves 3° every 20 ms and the buzzer pauses while it moves, to avoid a current spike on the USB supply.
+
+**Offline buffer.** While MQTT is down, readings go into a ring buffer in PSRAM. It holds 4,000 readings (about 67 minutes in Normal, 33 in Watch or Danger) and overwrites the oldest when full. After reconnecting, they are sent oldest first with `buf` = 1 and their original time. The buffer is lost if the node loses power.
+
+**Reconnecting.** A connection attempt to an unreachable broker blocks the loop for about 3 s, and the node tries every 5 s, so the alarm can react about 3 s late during that time.
+
+**Restart.** A 30 s watchdog restarts the node if the loop hangs. Thresholds are kept in flash; the barrier mode goes back to `auto`.
 
 ## VM setup
 
@@ -195,7 +227,7 @@ You also need a MongoDB on `127.0.0.1:27017` and a Mosquitto broker on `127.0.0.
 docker run -d --name dw-mongo -p 127.0.0.1:27017:27017 mongo:7
 docker exec -i dw-mongo mongosh drainwatch < cloud/mongo/init.js        # indexes, safe to repeat
 
-# mosquitto.conf contains two lines:  listener 1883 0.0.0.0  and  allow_anonymous true
+# uses mosquitto.conf from the repo root:  listener 1883 0.0.0.0  and  allow_anonymous true
 docker run -d --name dw-mosquitto -p 1883:1883 \
   -v /absolute/path/to/mosquitto.conf:/mosquitto/config/mosquitto.conf eclipse-mosquitto:2
 ```
@@ -270,6 +302,18 @@ Both are rules on the cloud side. They never change the node's state, alarm or b
 | `drainwatch/<dev>/cmd` | dashboard to node | no (QoS 1) |
 
 Ingest also writes `online`, `offline` and `cmd` events itself. A reading with `ts` before 2020 or more than 5 minutes ahead is stored with server time. Readings are deleted after 30 days.
+
+## Database
+
+MongoDB database `drainwatch`. `cloud/mongo/init.js` creates the indexes.
+
+| Collection | One document per | Main fields |
+| --- | --- | --- |
+| `readings` | Telemetry message | `dev`, `site`, `boot`, `seq`, `ts`, `rx` (time received), `lvl_cm`, `lvl_pct`, `rise`, `rain`, `rain_raw`, `soil`, `temp`, `rh`, `state`, `si` (state as 0 to 2), `rssi`, `buf`, `bm`, `sil` |
+| `events` | State change, command, `cmd_ack`, online or offline change, or blockage warning | `dev`, `ts`, `type`, and depending on the type `from`, `to`, `lvl_pct`, `rise`, `cmd`, `ok`, `detail`, `on` |
+| `devices` | Node | `_id` (device ID), `site`, `online`, `last_seen`, `state`, `latest` (newest reading), `thresholds`, `drain` (blockage check progress) |
+
+`boot` is a random number picked at every start and `seq` counts up from 0. The unique index on `dev`, `boot` and `seq` drops a reading that arrives twice. A late reading is stored, but it does not replace a newer `latest`.
 
 ## Handy while developing
 
